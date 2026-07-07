@@ -27,6 +27,8 @@ Agent-Deck may install or restore:
 - Claude Code CLI installation readiness.
 - CC-Switch and Cockpit Tools installation readiness.
 - Skills, plugins, commands, prompts, rules, memories, and MCP server declarations.
+- MCP capabilities used by the workbench, including agentmemory and codegraph.
+- External bridge plugins used by the workbench, including kimi webbridge.
 - Project handoff files and continuation prompts.
 
 Agent-Deck must not automatically migrate:
@@ -60,6 +62,9 @@ Requirements:
 - Record logs and exit status.
 - Verify after execution when a verify command exists.
 - Continue the batch when an independent step fails.
+- Require one batch-level confirmation before running any install or restore batch.
+- Require a separate confirmation for any administrator privilege, system permission, shell profile change, PATH change, or app permission prompt.
+- Never hide commands, package identifiers, source URLs, or target paths from the user.
 
 ### confirm-required
 
@@ -154,6 +159,28 @@ Acceptance criteria:
 - The restore preview clearly separates safe, manual, blocked, and excluded items.
 - Tests pass for the core API and UI rendering paths.
 
+### P0.6: Deck Profile Export And Import
+
+Goal: Define how source-machine assets become available to a new machine.
+
+Scope:
+
+- Export a Deck profile from the source machine.
+- Include asset inventory, restore classifications, handoff references, and excluded categories.
+- Support an explicit import path on the destination machine.
+- Prefer a Git-backed profile repository for v1 because it is inspectable, diffable, and familiar to technical users.
+- Allow a local profile folder or archive as a fallback when Git is unavailable.
+- Validate profile schema version before planning restore.
+- Show source machine, export timestamp, and profile provenance before applying any restore plan.
+
+Acceptance criteria:
+
+- A user can generate a Deck profile on one machine and import it on another.
+- The imported profile is readable before any install or restore action runs.
+- Missing or incompatible profile versions fail with actionable errors.
+- Excluded sensitive categories are preserved as exclusions in the imported profile.
+- The profile transfer mechanism does not require copying login state, raw sessions, tokens, caches, or opaque databases.
+
 ### P1: Cross-Platform Install Queue
 
 Goal: Let Agent-Deck install low-risk environment components in batches on Windows and macOS.
@@ -162,18 +189,23 @@ Scope:
 
 - Expand tool metadata for Windows and macOS.
 - Include Git, Node.js, npm, Python, uv, pipx, Claude Code CLI, Codex CLI, Codex Desktop, CC-Switch, and Cockpit Tools.
+- Mark every tool as installable, detect-only, manual-download, or manual-config.
 - Detect package manager availability.
 - Preview install commands.
 - Execute auto-safe installation steps in batch.
 - Verify each tool after installation.
 - Capture logs.
 - Support retry and fallback instructions.
+- Require separate confirmation for privilege escalation, system permission prompts, PATH changes, shell profile edits, and GUI app launch steps.
+- Treat Desktop application installation as a separate capability from CLI installation when package managers cannot provide a reliable silent install and verify flow.
 
 Acceptance criteria:
 
 - A new machine can run an environment scan.
 - Agent-Deck can build an install queue from missing tools.
 - Low-risk install steps can run without per-step confirmation.
+- The user approves the batch before it starts and can inspect every command or source URL.
+- Privileged or system-mutating steps pause for explicit confirmation.
 - Failed steps do not stop unrelated steps.
 - The user can see which steps succeeded, failed, or require manual action.
 
@@ -187,7 +219,10 @@ Scope:
 - Scan and restore plugins.
 - Scan and restore commands, prompts, memories, and rules.
 - Scan MCP server declarations.
+- Include agentmemory and codegraph MCP declarations as first-class recovery targets.
+- Include kimi webbridge plugin metadata as a first-class plugin recovery target.
 - Identify MCP dependency and configuration requirements.
+- Track MCP lifecycle state as declared, dependency-installed, configured, verified, blocked, or excluded.
 - Detect conflicts against existing local resources.
 - Classify every resource as auto-safe, confirm-required, manual-config, blocked, or excluded.
 
@@ -197,6 +232,8 @@ Acceptance criteria:
 - Low-risk assets can enter an auto-safe restore group.
 - Conflicting assets require confirmation.
 - MCP servers that need keys or env vars become manual-config steps.
+- MCP servers expose separate declaration, dependency installation, configuration, and verification status.
+- agentmemory, codegraph, and kimi webbridge appear in restore planning when present in the source profile.
 - Excluded sensitive data is visible as excluded, not silently ignored.
 
 ### P3: Semi-Automated Restore Execution
@@ -210,6 +247,8 @@ Scope:
 - Copy files and create directories for auto-safe resources.
 - Apply confirmed merges or replacements.
 - Keep manual-config steps separate from executed steps.
+- Install MCP or plugin dependencies only when they are classified as auto-safe or confirm-required and their package identity is known.
+- Verify MCP servers and bridge plugins after dependency installation when a verify command or health check exists.
 - Generate execution logs.
 - Allow restore plans to be rerun.
 - Continue after independent failures.
@@ -219,6 +258,7 @@ Acceptance criteria:
 
 - The user can execute a restore plan.
 - Restored assets land in the expected target directories.
+- MCP and bridge plugin execution reports distinguish declaration restore, dependency install, configuration, and verification.
 - Failed steps include actionable error details.
 - The restore report records what changed, what failed, what was skipped, and what remains manual.
 
@@ -231,8 +271,11 @@ Scope:
 - Generate continuation prompts for Claude and Codex.
 - Scan project handoff files.
 - Restore explicit memories and rules.
+- Restore and verify agentmemory-backed memory declarations without copying private account state.
 - Validate skill availability after restore.
 - Check MCP configuration completion.
+- Check codegraph availability for repositories that declare it.
+- Check kimi webbridge availability for workflows that declare it.
 - Present a workspace continuation view.
 - Explain that raw sessions are not copied.
 
@@ -242,6 +285,7 @@ Acceptance criteria:
 - The user can copy or open continuation prompts.
 - Restored skills and memories are visible in health checks.
 - MCP servers show configured, manual-config, or blocked status.
+- agentmemory, codegraph, and kimi webbridge show configured, manual-config, blocked, or verified status when present.
 - The user can continue work without relying on raw session migration.
 
 ### P5: v1.0 Technical User Release
@@ -281,6 +325,8 @@ Outputs:
 - Install candidates.
 - Verification commands.
 - Manual login requirements.
+- Installation capability type: installable, detect-only, manual-download, or manual-config.
+- Authorization requirements for privileged operations, shell profile changes, PATH changes, and GUI application steps.
 
 ### Resource Layer
 
@@ -292,6 +338,8 @@ Outputs:
 - Asset inventory.
 - Excluded sensitive categories.
 - Resource-level risk classification.
+- Deck profile export and import metadata.
+- MCP and plugin lifecycle declarations.
 
 ### Execution Layer
 
@@ -303,6 +351,8 @@ Outputs:
 - Restore execution logs.
 - Retryable failures.
 - Post-execution verification results.
+- Batch approvals and per-step privilege confirmations.
+- MCP and plugin lifecycle transitions.
 
 ### Continuity Layer
 
@@ -314,6 +364,75 @@ Outputs:
 - Workspace handoff list.
 - Memory and skill availability status.
 - MCP configuration status.
+- agentmemory, codegraph, and kimi webbridge availability status.
+
+## MCP And Plugin Lifecycle
+
+MCP servers and bridge plugins should not be treated as a single install step. Each item moves through explicit lifecycle states.
+
+### declared
+
+The source profile contains the MCP or plugin declaration. Agent-Deck can show its name, source, target, required runtime, and whether sensitive configuration is expected.
+
+### dependency-installed
+
+The required npm, uv, pipx, binary, plugin folder, or repository dependency is present. This state does not imply the MCP or plugin is configured.
+
+### configured
+
+Required paths, env vars, keys, local folders, or user choices are present. Secrets are never migrated automatically; if a secret is required, the item remains manual-config until the user provides it through the official tool or local configuration flow.
+
+### verified
+
+Agent-Deck can run a verify command, health check, or lightweight startup check and confirm that the MCP or plugin is usable.
+
+### blocked
+
+The MCP or plugin cannot advance because a prerequisite is missing, a dependency install failed, or a platform is unsupported.
+
+### excluded
+
+The item or one of its required files is intentionally not migrated because it contains login state, secrets, raw sessions, caches, opaque databases, or sensitive logs.
+
+v1 should include first-class metadata for:
+
+- agentmemory MCP.
+- codegraph MCP.
+- kimi webbridge plugin.
+
+Each of these entries should expose declaration restore, dependency installation, configuration guidance, and verification independently.
+
+## Profile Transfer Model
+
+The v1 transfer model is explicit export and import.
+
+Source machine:
+
+- Scan workbench assets.
+- Generate a Deck profile with asset inventory, restore classifications, MCP/plugin lifecycle declarations, handoff references, and exclusions.
+- Store the profile in a Git-backed profile repository when available.
+- Offer a local folder or archive export when Git is unavailable.
+
+Destination machine:
+
+- Import the Deck profile.
+- Validate schema version and provenance.
+- Show the profile before executing any action.
+- Generate install and restore plans from the imported profile and local readiness state.
+
+The transfer model must remain inspectable. A technical user should be able to read, diff, and review the profile before trusting it.
+
+## Installation Authorization Model
+
+Agent-Deck may batch low-risk installation work, but it must make authorization boundaries explicit.
+
+- Before a batch starts, the user approves the full queue.
+- Each queue item shows command, package identity, source URL or package manager identifier, target path, execution class, and verification method.
+- A batch can continue after independent failures.
+- Any administrator privilege, system permission prompt, shell profile edit, PATH mutation, GUI app launch, or destructive file operation requires separate confirmation.
+- Desktop app installation is not assumed to be equivalent to CLI installation. If the package manager cannot provide reliable install and verify semantics, the item becomes manual-download or manual-config.
+- Agent-Deck records logs for every attempted step and includes them in the install or restore report.
+- Agent-Deck does not silently add secrets, copy tokens, or synthesize account login state.
 
 ## User Experience Principles
 
@@ -339,7 +458,7 @@ Outputs:
 
 ## Success Metrics
 
-- A technical user can complete the new-machine setup flow in 30 minutes.
+- A technical user can complete the new-machine setup flow in 30 minutes when network access is available, package sources are reachable, the user has installation permission, and account login time is excluded.
 - At least one Windows and one macOS run complete the P1 through P4 flow.
 - Core tests pass before a release.
 - Restore reports clearly identify all automatic, manual, blocked, failed, skipped, and excluded steps.
@@ -348,7 +467,9 @@ Outputs:
 ## Immediate Next Steps
 
 1. Finish P0.5 stabilization and align documentation with the roadmap.
-2. Expand tool metadata for CC-Switch, Cockpit Tools, Codex Desktop, and platform-specific install methods.
-3. Design the install executor around execution classes.
-4. Add restore executor dry-run and apply modes.
-5. Add restore reports and post-restore health checks.
+2. Add Deck profile export and import as the bridge between source and destination machines.
+3. Expand tool metadata for CC-Switch, Cockpit Tools, Codex Desktop, and platform-specific install methods.
+4. Add first-class metadata for agentmemory MCP, codegraph MCP, and kimi webbridge.
+5. Design the install executor around execution classes and the installation authorization model.
+6. Add restore executor dry-run and apply modes.
+7. Add MCP/plugin lifecycle reporting, restore reports, and post-restore health checks.
