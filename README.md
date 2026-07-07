@@ -44,3 +44,18 @@ http://localhost:4173
 The export/import APIs return inspectable JSON only. `deck-profile-export` wraps the scanned Deck profile with source-machine provenance. `deck-profile-import?path=...` reads a local exported JSON file, validates its schema, and reports provenance before any restore planning.
 
 They do not copy login state, tokens, raw sessions, caches, or opaque application databases.
+
+## P1 Install Queue Preview
+
+`GET /api/deployment-plan` now exposes P1 install queue metadata for supported tools. Each tool step can include:
+
+- `toolCategory`
+- `capabilityType`
+- `executionClass`
+- `authorization`
+- `lifecycle`
+- `verifyCommand`
+- `recommendedCommand`
+- `fallbackCommands`
+
+P1 is still a planning and authorization preview. Agent-Deck does not execute installers yet. `manual-download`, `manual-config`, `detect-only`, privileged, PATH-mutating, shell-profile-mutating, GUI, login, token, and API-key steps stay outside automatic execution.

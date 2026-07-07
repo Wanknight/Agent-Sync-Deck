@@ -141,6 +141,10 @@ const rawTools = [
   {
     id: "claude",
     displayName: "Claude Code / Claude CLI",
+    category: "agent-cli",
+    platforms: ["win32", "darwin"],
+    capabilityType: "installable",
+    executionClass: "auto-safe",
     required: true,
     install: {
       recommended: {
@@ -170,6 +174,12 @@ const rawTools = [
     verifyCommand: {
       command: "claude --version",
     },
+    authorization: {
+      mayMutatePathOrSettings: true,
+      requiresIdentityOrSecret: true,
+      requiresSeparateConfirmation: true,
+      notes: ["First-run authentication stays manual."],
+    },
     paths: {
       command: "claude",
       versionArgs: ["--version"],
@@ -192,20 +202,23 @@ const rawTools = [
   {
     id: "codex",
     displayName: "Codex CLI",
+    category: "agent-cli",
+    platforms: ["win32", "darwin"],
+    capabilityType: "installable",
+    executionClass: "auto-safe",
     required: false,
-    dependsOn: ["node", "npm"],
     install: {
       recommended: {
-        win32: "npm install -g @openai/codex@latest",
-        darwin: "npm install -g @openai/codex@latest",
+        win32: "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"",
+        darwin: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
       },
       fallbacks: {
-        win32: ["npm install -g @openai/codex@latest --registry=https://registry.npmmirror.com"],
-        darwin: ["bun add -g @openai/codex"],
+        win32: ["npm install -g @openai/codex@latest", "npm install -g @openai/codex@latest --registry=https://registry.npmmirror.com"],
+        darwin: ["npm install -g @openai/codex@latest", "brew install --cask codex", "bun add -g @openai/codex"],
       },
       warnings: [
         "The npm package name is exactly @openai/codex. Do NOT install 'codex' alone.",
-        "Codex CLI requires Node.js and npm before installation.",
+        "Prefer the official standalone Codex installer; npm is a fallback only.",
       ],
     },
     networkRequirements: {
@@ -220,6 +233,12 @@ const rawTools = [
     },
     verifyCommand: {
       command: "codex --version",
+    },
+    authorization: {
+      mayMutatePathOrSettings: true,
+      requiresIdentityOrSecret: true,
+      requiresSeparateConfirmation: true,
+      notes: ["First-run ChatGPT login or API key setup stays manual."],
     },
     paths: {
       command: "codex",
@@ -392,6 +411,10 @@ const rawTools = [
   {
     id: "codex_desktop",
     displayName: "Codex Desktop",
+    category: "desktop-app",
+    platforms: ["win32", "darwin"],
+    capabilityType: "manual-download",
+    executionClass: "manual-config",
     required: false,
     install: {
       recommended: {
@@ -402,6 +425,13 @@ const rawTools = [
     },
     firstRun: {
       manualSteps: ["Open Codex Desktop and complete official login."],
+    },
+    authorization: {
+      mayNeedAdmin: true,
+      mayMutatePathOrSettings: true,
+      requiresIdentityOrSecret: true,
+      requiresSeparateConfirmation: true,
+      notes: ["Desktop app installation and OS permission prompts stay outside auto-safe execution."],
     },
     paths: {
       command: "",
@@ -415,6 +445,243 @@ const rawTools = [
     source: {
       reference: "EchoBird public install metadata",
       files: ["docs/api/tools/install/codexdesktop.json", "tools/codexdesktop/paths.json"],
+    },
+  },
+  {
+    id: "cc_switch",
+    displayName: "CC-Switch",
+    category: "desktop-app",
+    platforms: ["win32", "darwin"],
+    capabilityType: "manual-download",
+    executionClass: "manual-config",
+    required: false,
+    install: {
+      recommended: {
+        win32: "Download CC-Switch Windows MSI or portable zip from GitHub Releases.",
+        darwin: "brew install --cask cc-switch",
+      },
+      fallbacks: {
+        win32: ["Use the portable zip from GitHub Releases."],
+        darwin: ["Download the CC-Switch dmg from GitHub Releases."],
+      },
+      warnings: [
+        "CC-Switch can modify provider, MCP, prompt, and skill configuration for supported tools.",
+        "Do not auto-run provider switching from Agent-Deck.",
+      ],
+    },
+    verifyCommand: {
+      command: "",
+    },
+    firstRun: {
+      manualSteps: ["Install or open CC-Switch.", "Review provider configuration manually.", "Refresh Agent-Deck readiness."],
+    },
+    manualHandoff: {
+      required: true,
+      reason: "CC-Switch provider switching can mutate live agent configuration and must remain user-controlled.",
+      steps: ["Install CC-Switch.", "Review providers.", "Do not import or switch providers from Agent-Deck automatically."],
+    },
+    authorization: {
+      mayNeedAdmin: true,
+      mayMutatePathOrSettings: true,
+      requiresIdentityOrSecret: true,
+      requiresSeparateConfirmation: true,
+      notes: ["Provider import/switching may touch API endpoints, keys, and agent config."],
+    },
+    paths: {
+      command: "",
+      configDir: "~/.cc-switch",
+      configFile: "~/.cc-switch/settings.json",
+      candidates: {
+        win32: ["%USERPROFILE%/.cc-switch/cc-switch.db", "%LOCALAPPDATA%/Programs/CC-Switch"],
+        darwin: ["~/.cc-switch/cc-switch.db", "/Applications/CC Switch.app"],
+      },
+    },
+    source: {
+      reference: "P1 tool metadata research",
+      files: ["docs/P1_Tool_Metadata_Research.md"],
+    },
+  },
+  {
+    id: "cockpit_tools",
+    displayName: "Cockpit Tools",
+    category: "desktop-app",
+    platforms: ["win32", "darwin"],
+    capabilityType: "manual-download",
+    executionClass: "manual-config",
+    required: false,
+    install: {
+      recommended: {
+        win32: "Download Cockpit Tools installer from GitHub Releases.",
+        darwin: "Download Cockpit Tools dmg from GitHub Releases.",
+      },
+      fallbacks: {
+        darwin: ["brew tap jlcodes99/cockpit-tools https://github.com/jlcodes99/cockpit-tools && brew install --cask cockpit-tools"],
+      },
+      warnings: [
+        "Cockpit Tools manages account material and local app bridges; Agent-Deck must not migrate or synthesize those accounts.",
+      ],
+    },
+    firstRun: {
+      manualSteps: ["Install Cockpit Tools.", "Configure account import and local bridge settings manually.", "Refresh Agent-Deck readiness."],
+    },
+    manualHandoff: {
+      required: true,
+      reason: "Cockpit Tools manages account and token-adjacent flows that remain outside Agent-Deck automation.",
+      steps: ["Install Cockpit Tools.", "Complete its account setup manually.", "Refresh Agent-Deck readiness."],
+    },
+    authorization: {
+      mayNeedAdmin: true,
+      mayMutatePathOrSettings: true,
+      requiresIdentityOrSecret: true,
+      requiresSeparateConfirmation: true,
+      notes: ["Account import, WebSocket enablement, and app launch paths are manual-config steps."],
+    },
+    paths: {
+      command: "",
+      configDir: "~/.antigravity_cockpit",
+      candidates: {
+        win32: ["%USERPROFILE%/.antigravity_cockpit", "%LOCALAPPDATA%/com.antigravity.cockpit-tools"],
+        darwin: ["~/.antigravity_cockpit", "~/Library/Application Support/com.antigravity.cockpit-tools", "/Applications/Cockpit Tools.app"],
+      },
+    },
+    source: {
+      reference: "P1 tool metadata research",
+      files: ["docs/P1_Tool_Metadata_Research.md"],
+    },
+  },
+  {
+    id: "agentmemory_mcp",
+    displayName: "agentmemory MCP",
+    category: "mcp",
+    platforms: ["win32", "darwin"],
+    capabilityType: "manual-config",
+    executionClass: "manual-config",
+    required: false,
+    install: {
+      recommended: {
+        default: "Restore declaration only; provide the canonical agentmemory MCP package or command manually.",
+      },
+      warnings: ["agentmemory MCP source is ambiguous; do not auto-install by approximate package name."],
+    },
+    manualHandoff: {
+      required: true,
+      reason: "agentmemory MCP requires user-provided canonical source and any memory store or credential configuration.",
+      steps: ["Restore the MCP declaration.", "Confirm command, args, and env names.", "Provide secrets through the target agent's official config flow.", "Verify MCP startup manually."],
+    },
+    authorization: {
+      mayMutatePathOrSettings: true,
+      requiresIdentityOrSecret: true,
+      requiresSeparateConfirmation: true,
+      notes: ["Memory databases, raw memory stores, secrets, and logs are excluded unless explicitly declared safe."],
+    },
+    lifecycle: {
+      declared: "Source profile contains server name, command, args, env key names, and target agents.",
+      dependencyInstalled: "Only when exact package or binary identity is known and present.",
+      configured: "Command and paths exist; secrets are supplied manually by the user.",
+      verified: "MCP startup or handshake succeeds.",
+      blocked: "Missing official source, runtime, command, env, or memory store.",
+      excluded: "Secrets, raw memory databases, caches, logs, and opaque state are excluded by default.",
+    },
+    paths: {
+      command: "",
+      candidates: {},
+    },
+    source: {
+      reference: "P1 tool metadata research",
+      files: ["docs/P1_Tool_Metadata_Research.md"],
+    },
+  },
+  {
+    id: "codegraph_mcp",
+    displayName: "CodeGraph MCP",
+    category: "mcp",
+    platforms: ["win32", "darwin"],
+    capabilityType: "installable",
+    executionClass: "confirm-required",
+    required: false,
+    install: {
+      recommended: {
+        win32: "irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex",
+        darwin: "curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh",
+      },
+      fallbacks: {
+        win32: ["npm i -g @colbymchenry/codegraph", "npx @colbymchenry/codegraph"],
+        darwin: ["npm i -g @colbymchenry/codegraph", "npx @colbymchenry/codegraph"],
+      },
+      warnings: ["codegraph install mutates agent MCP configuration; codegraph init creates per-repository generated state."],
+    },
+    verifyCommand: {
+      command: "codegraph --version",
+    },
+    authorization: {
+      mayMutatePathOrSettings: true,
+      requiresSeparateConfirmation: true,
+      notes: ["CLI install can be planned, but agent config mutation and per-repo init require separate confirmation."],
+    },
+    lifecycle: {
+      declared: "Target agent config references codegraph serve --mcp.",
+      dependencyInstalled: "codegraph --version works.",
+      configured: "Target agent MCP config is present.",
+      verified: "codegraph status works for initialized repositories and MCP startup succeeds.",
+      blocked: "Missing CLI, missing config, unsupported repo, stale lock, or no .codegraph directory.",
+      excluded: "Generated .codegraph indexes are excluded by default and should be regenerated.",
+    },
+    paths: {
+      command: "codegraph",
+      versionArgs: ["--version"],
+      commandAliases: {
+        win32: ["codegraph.cmd", "codegraph"],
+      },
+      candidates: {
+        win32: ["%APPDATA%/npm/codegraph.cmd", "%USERPROFILE%/.local/bin/codegraph.exe"],
+        darwin: ["/opt/homebrew/bin/codegraph", "/usr/local/bin/codegraph", "~/.local/bin/codegraph"],
+      },
+    },
+    source: {
+      reference: "P1 tool metadata research",
+      files: ["docs/P1_Tool_Metadata_Research.md"],
+    },
+  },
+  {
+    id: "kimi_webbridge_plugin",
+    displayName: "kimi webbridge plugin",
+    category: "bridge",
+    platforms: ["win32", "darwin"],
+    capabilityType: "manual-config",
+    executionClass: "manual-config",
+    required: false,
+    install: {
+      recommended: {
+        default: "Restore declaration only; provide the canonical kimi webbridge plugin source manually.",
+      },
+      warnings: ["kimi webbridge source is ambiguous and may cross browser/session identity boundaries."],
+    },
+    manualHandoff: {
+      required: true,
+      reason: "kimi webbridge requires user-confirmed plugin source, host agent, browser/session boundary, and health check.",
+      steps: ["Restore the plugin declaration.", "Confirm official source and target agent.", "Configure account or browser login manually.", "Run the plugin health check if declared."],
+    },
+    authorization: {
+      mayMutatePathOrSettings: true,
+      requiresIdentityOrSecret: true,
+      requiresSeparateConfirmation: true,
+      notes: ["Cookies, browser profiles, OAuth tokens, API keys, and bridge caches are excluded."],
+    },
+    lifecycle: {
+      declared: "Source profile contains plugin id, source URL, target agent, bridge command, URL, or manifest.",
+      dependencyInstalled: "Plugin folder, browser extension, or bridge binary exists.",
+      configured: "Target agent knows the plugin and required local port, path, or account mode is selected.",
+      verified: "Bridge health check or agent plugin discovery succeeds.",
+      blocked: "Blocked by missing source, browser extension, bridge service, or login.",
+      excluded: "Cookies, browser profile state, OAuth tokens, session tokens, caches, and sensitive logs are excluded.",
+    },
+    paths: {
+      command: "",
+      candidates: {},
+    },
+    source: {
+      reference: "P1 tool metadata research",
+      files: ["docs/P1_Tool_Metadata_Research.md"],
     },
   },
 ];
@@ -435,11 +702,17 @@ export function normalizeInstallMetadata(raw) {
   const manualHandoff = emptyObject(raw.manualHandoff || raw.manual_handoff);
   const verifyCommand = emptyObject(raw.verifyCommand || raw.verify_command);
   const paths = emptyObject(raw.paths);
+  const authorization = emptyObject(raw.authorization);
+  const lifecycle = emptyObject(raw.lifecycle);
   const installFlow = emptyObject(install.installFlow || install.install_flow);
 
   return {
     id: raw.id,
     displayName: raw.displayName || raw.name || raw.id,
+    category: raw.category || "foundation",
+    platforms: emptyArray(raw.platforms),
+    capabilityType: raw.capabilityType || "installable",
+    executionClass: raw.executionClass || "auto-safe",
     required: Boolean(raw.required),
     dependsOn: emptyArray(raw.dependsOn),
     install: {
@@ -472,6 +745,21 @@ export function normalizeInstallMetadata(raw) {
       required: Boolean(manualHandoff.required),
       reason: manualHandoff.reason || "",
       steps: emptyArray(manualHandoff.steps),
+    },
+    authorization: {
+      mayNeedAdmin: Boolean(authorization.mayNeedAdmin),
+      mayMutatePathOrSettings: Boolean(authorization.mayMutatePathOrSettings),
+      requiresIdentityOrSecret: Boolean(authorization.requiresIdentityOrSecret),
+      requiresSeparateConfirmation: Boolean(authorization.requiresSeparateConfirmation),
+      notes: emptyArray(authorization.notes),
+    },
+    lifecycle: {
+      declared: lifecycle.declared || "",
+      dependencyInstalled: lifecycle.dependencyInstalled || lifecycle.dependency_installed || "",
+      configured: lifecycle.configured || "",
+      verified: lifecycle.verified || "",
+      blocked: lifecycle.blocked || "",
+      excluded: lifecycle.excluded || "",
     },
     verifyCommand: {
       command: verifyCommand.command || "",

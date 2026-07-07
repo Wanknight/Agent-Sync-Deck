@@ -31,6 +31,10 @@ test("creates a Windows deployment plan from tool metadata", () => {
   assert.equal(git.command, "winget install --id Git.Git -e");
   assert.equal(git.recommendedCommand, "winget install --id Git.Git -e");
   assert.equal(git.source.reference, "Agent-Deck metadata");
+  assert.equal(git.toolCategory, "foundation");
+  assert.equal(git.capabilityType, "installable");
+  assert.equal(git.executionClass, "auto-safe");
+  assert.equal(git.authorization.requiresSeparateConfirmation, false);
 
   const claude = plan.steps.find((step) => step.id === "claude");
   assert.equal(claude.recommendedCommand, "irm https://claude.ai/install.ps1 | iex");
@@ -38,17 +42,21 @@ test("creates a Windows deployment plan from tool metadata", () => {
   assert.match(claude.warnings.join(" "), /npm install is deprecated/i);
   assert.equal(claude.manualSteps.length > 0, true);
   assert.equal(claude.networkNotes.length > 0, true);
+  assert.equal(claude.toolCategory, "agent-cli");
+  assert.equal(claude.authorization.requiresIdentityOrSecret, true);
 
   const codex = plan.steps.find((step) => step.id === "codex");
   assert.equal(codex.status, "repairable");
-  assert.equal(codex.recommendedCommand, "npm install -g @openai/codex@latest");
+  assert.match(codex.recommendedCommand, /chatgpt\.com\/codex\/install\.ps1/);
   assert.match(codex.warnings.join(" "), /Do NOT install 'codex' alone/);
   assert.deepEqual(codex.blockedBy, []);
+  assert.equal(codex.toolCategory, "agent-cli");
+  assert.equal(codex.authorization.requiresIdentityOrSecret, true);
 
   assert.equal(plan.steps.find((step) => step.id === "claude_account").status, "manual");
 });
 
-test("blocks Codex install when Node or npm are missing", () => {
+test("keeps standalone Codex install available when Node or npm are missing", () => {
   const readiness = {
     platform: { os: "darwin", arch: "arm64" },
     checks: [
@@ -71,11 +79,11 @@ test("blocks Codex install when Node or npm are missing", () => {
   assert.equal(plan.steps.find((step) => step.id === "claude").command, "curl -fsSL https://claude.ai/install.sh | bash");
 
   const codex = plan.steps.find((step) => step.id === "codex");
-  assert.equal(codex.status, "blocked");
-  assert.deepEqual(codex.blockedBy, ["node", "npm"]);
-  assert.equal(codex.command, null);
-  assert.equal(codex.recommendedCommand, "npm install -g @openai/codex@latest");
-  assert.equal(plan.summary.blocked, 1);
+  assert.equal(codex.status, "missing");
+  assert.deepEqual(codex.blockedBy, []);
+  assert.match(codex.command, /chatgpt\.com\/codex\/install\.sh/);
+  assert.match(codex.recommendedCommand, /chatgpt\.com\/codex\/install\.sh/);
+  assert.equal(plan.summary.blocked, 0);
   assert.equal(plan.steps.find((step) => step.id === "codex_account").status, "manual");
 });
 
@@ -128,4 +136,47 @@ test("creates repair and manual handoff steps from enhanced readiness details", 
   assert.equal(hermes.status, "missing");
   assert.match(hermes.installFlow.summary, /official installer/i);
   assert.match(hermes.networkMirrors.npm, /npmmirror/);
+});
+
+test("projects P1 capability classes, authorization, and lifecycle into install queue", () => {
+  const readiness = {
+    platform: { os: "win32", arch: "x64" },
+    checks: [
+      { id: "codex_desktop", status: "missing", required: false, kind: "path", evidence: "%LOCALAPPDATA%/OpenAI/Codex" },
+      { id: "codegraph_mcp", status: "missing", required: false, kind: "command" },
+      { id: "agentmemory_mcp", status: "manual", required: false, kind: "command" },
+      { id: "kimi_webbridge_plugin", status: "manual", required: false, kind: "command" },
+    ],
+    accounts: [],
+  };
+
+  const plan = createDeploymentPlan(readiness);
+
+  const codexDesktop = plan.steps.find((step) => step.id === "codex_desktop");
+  assert.equal(codexDesktop.status, "missing");
+  assert.equal(codexDesktop.command, null);
+  assert.equal(codexDesktop.toolCategory, "desktop-app");
+  assert.equal(codexDesktop.capabilityType, "manual-download");
+  assert.equal(codexDesktop.executionClass, "manual-config");
+  assert.equal(codexDesktop.authorization.requiresSeparateConfirmation, true);
+
+  const codegraph = plan.steps.find((step) => step.id === "codegraph_mcp");
+  assert.equal(codegraph.status, "missing");
+  assert.equal(codegraph.toolCategory, "mcp");
+  assert.equal(codegraph.capabilityType, "installable");
+  assert.equal(codegraph.executionClass, "confirm-required");
+  assert.match(codegraph.lifecycle.verified, /codegraph status/i);
+  assert.equal(codegraph.authorization.requiresSeparateConfirmation, true);
+
+  const agentmemory = plan.steps.find((step) => step.id === "agentmemory_mcp");
+  assert.equal(agentmemory.status, "manual");
+  assert.equal(agentmemory.command, null);
+  assert.equal(agentmemory.capabilityType, "manual-config");
+  assert.match(agentmemory.lifecycle.excluded, /raw memory/i);
+
+  const kimi = plan.steps.find((step) => step.id === "kimi_webbridge_plugin");
+  assert.equal(kimi.status, "manual");
+  assert.equal(kimi.command, null);
+  assert.equal(kimi.toolCategory, "bridge");
+  assert.equal(kimi.authorization.requiresIdentityOrSecret, true);
 });

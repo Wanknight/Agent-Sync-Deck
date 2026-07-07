@@ -18,8 +18,10 @@ test("loads install metadata with EchoBird-style fields", () => {
 test("keeps Codex package identity exact and exposes network notes", () => {
   const codex = getToolMetadata("codex");
 
-  assert.equal(codex.install.recommended.win32, "npm install -g @openai/codex@latest");
-  assert.equal(codex.install.recommended.darwin, "npm install -g @openai/codex@latest");
+  assert.match(codex.install.recommended.win32, /chatgpt\.com\/codex\/install\.ps1/);
+  assert.match(codex.install.recommended.darwin, /chatgpt\.com\/codex\/install\.sh/);
+  assert.equal(codex.install.fallbacks.win32.includes("npm install -g @openai/codex@latest"), true);
+  assert.equal(codex.install.fallbacks.darwin.includes("npm install -g @openai/codex@latest"), true);
   assert.match(codex.identityGuard.warnings.join(" "), /Do NOT install 'codex' alone/);
   assert.deepEqual(codex.networkRequirements.testUrls, [
     "https://registry.npmjs.org/@openai/codex",
@@ -57,9 +59,28 @@ test("normalizes sparse metadata without crashing", () => {
   assert.deepEqual(tool.firstRun.manualSteps, []);
   assert.equal(tool.verifyCommand.command, "");
   assert.equal(tool.manualHandoff.required, false);
+  assert.equal(tool.category, "foundation");
+  assert.deepEqual(tool.platforms, []);
+  assert.equal(tool.capabilityType, "installable");
+  assert.equal(tool.executionClass, "auto-safe");
+  assert.deepEqual(tool.authorization, {
+    mayNeedAdmin: false,
+    mayMutatePathOrSettings: false,
+    requiresIdentityOrSecret: false,
+    requiresSeparateConfirmation: false,
+    notes: [],
+  });
+  assert.deepEqual(tool.lifecycle, {
+    declared: "",
+    dependencyInstalled: "",
+    configured: "",
+    verified: "",
+    blocked: "",
+    excluded: "",
+  });
 });
 
-test("lists metadata for the P0 tool set", () => {
+test("lists metadata for the P1 tool set", () => {
   const ids = listToolMetadata().map((tool) => tool.id);
 
   assert.deepEqual(ids, [
@@ -74,5 +95,45 @@ test("lists metadata for the P0 tool set", () => {
     "openclaw",
     "hermes",
     "codex_desktop",
+    "cc_switch",
+    "cockpit_tools",
+    "agentmemory_mcp",
+    "codegraph_mcp",
+    "kimi_webbridge_plugin",
   ]);
+});
+
+test("classifies P1 desktop apps, MCPs, and bridge plugins conservatively", () => {
+  const codexDesktop = getToolMetadata("codex_desktop");
+  const ccSwitch = getToolMetadata("cc_switch");
+  const cockpit = getToolMetadata("cockpit_tools");
+  const agentmemory = getToolMetadata("agentmemory_mcp");
+  const codegraph = getToolMetadata("codegraph_mcp");
+  const kimi = getToolMetadata("kimi_webbridge_plugin");
+
+  assert.equal(codexDesktop.category, "desktop-app");
+  assert.equal(codexDesktop.capabilityType, "manual-download");
+  assert.equal(codexDesktop.executionClass, "manual-config");
+  assert.equal(codexDesktop.authorization.requiresIdentityOrSecret, true);
+
+  assert.equal(ccSwitch.category, "desktop-app");
+  assert.equal(ccSwitch.capabilityType, "manual-download");
+  assert.equal(ccSwitch.authorization.requiresSeparateConfirmation, true);
+
+  assert.equal(cockpit.category, "desktop-app");
+  assert.equal(cockpit.executionClass, "manual-config");
+  assert.equal(cockpit.authorization.requiresIdentityOrSecret, true);
+
+  assert.equal(agentmemory.category, "mcp");
+  assert.equal(agentmemory.capabilityType, "manual-config");
+  assert.match(agentmemory.lifecycle.excluded, /secrets|raw memory/i);
+
+  assert.equal(codegraph.category, "mcp");
+  assert.equal(codegraph.capabilityType, "installable");
+  assert.equal(codegraph.executionClass, "confirm-required");
+  assert.match(codegraph.lifecycle.verified, /codegraph status/i);
+
+  assert.equal(kimi.category, "bridge");
+  assert.equal(kimi.capabilityType, "manual-config");
+  assert.match(kimi.lifecycle.blocked, /missing source/i);
 });

@@ -71,6 +71,7 @@ function createToolStep(check, os, checkMap) {
   const blockedBy = blockedDependencies(tool, checkMap);
   const status = statusForCheck(check, blockedBy);
   const recommendedCommand = commandFor(tool, os);
+  const commandAllowed = !["blocked", "repairable", "manual"].includes(status) && ["installable"].includes(tool.capabilityType);
   const manualSteps =
     status === "manual"
       ? check.manualHandoff?.steps?.length
@@ -82,9 +83,12 @@ function createToolStep(check, os, checkMap) {
     id: check.id,
     label: tool.displayName || check.label || check.id,
     category: "tool",
+    toolCategory: tool.category,
+    capabilityType: tool.capabilityType,
+    executionClass: tool.executionClass,
     required: check.required ?? tool.required,
     status,
-    command: status === "blocked" || status === "repairable" || status === "manual" ? null : recommendedCommand,
+    command: commandAllowed ? recommendedCommand : null,
     recommendedCommand,
     fallbackCommands: fallbacksFor(tool, os),
     warnings: warningsFor(tool),
@@ -93,6 +97,8 @@ function createToolStep(check, os, checkMap) {
     networkMirrors: tool.networkRequirements.mirrors,
     manualSteps,
     manualHandoff: check.manualHandoff || tool.manualHandoff,
+    authorization: tool.authorization,
+    lifecycle: tool.lifecycle,
     installFlow: tool.install.flow,
     verifyCommand: check.verifyCommand || tool.verifyCommand,
     source: tool.source,
@@ -158,7 +164,7 @@ export function createDeploymentPlan(readiness) {
 
   const toolIds = new Set(metadataById().keys());
   const checks = readiness?.checks || [];
-  const commandChecks = checks.filter((check) => toolIds.has(check.id) && check.kind !== "path" && check.kind !== "account");
+  const commandChecks = checks.filter((check) => toolIds.has(check.id) && check.kind !== "account");
   const checkMap = new Map(commandChecks.map((check) => [check.id, check]));
   const toolSteps = commandChecks.map((check) => createToolStep(check, os, checkMap));
   const accountSteps = (readiness?.accounts || []).map(createAccountStep);
