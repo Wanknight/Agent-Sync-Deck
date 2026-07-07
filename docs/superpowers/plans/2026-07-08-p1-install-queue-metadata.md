@@ -191,3 +191,35 @@ node --check app/deployment.mjs
 ```
 
 Expected: all pass.
+
+### Task 6: Add Guarded Install Executor
+
+**Files:**
+- Create: `app/install-executor.mjs`
+- Create: `app/install-executor.test.mjs`
+
+- [x] **Step 1: Write failing executor tests**
+
+Cover:
+
+- No command runs without batch approval.
+- Only `auto-safe` + `installable` + `missing` steps with a command execute.
+- Manual-download, manual-config, confirm-required, installed, blocked, and commandless steps are skipped with reasons.
+- Independent failures do not stop later steps.
+- Dry-run mode plans without executing commands.
+
+- [x] **Step 2: Verify RED**
+
+Run: `node --test app/install-executor.test.mjs`
+
+Expected: FAIL before `app/install-executor.mjs` exists.
+
+- [x] **Step 3: Implement guarded executor**
+
+Implement `createInstallRun(plan, options)` with injected `runCommand`, `approved`, `execute`, and `now` options.
+
+- [x] **Step 4: Verify GREEN**
+
+Run: `node --test app/install-executor.test.mjs`
+
+Expected: PASS.

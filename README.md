@@ -58,4 +58,4 @@ They do not copy login state, tokens, raw sessions, caches, or opaque applicatio
 - `recommendedCommand`
 - `fallbackCommands`
 
-P1 is still a planning and authorization preview. Agent-Deck does not execute installers yet. `manual-download`, `manual-config`, `detect-only`, privileged, PATH-mutating, shell-profile-mutating, GUI, login, token, and API-key steps stay outside automatic execution.
+The dashboard and local APIs still default to planning and authorization preview. The P1 install executor is test-covered and only runs `auto-safe` + `installable` + `missing` steps when a caller provides explicit batch approval and execution intent. `manual-download`, `manual-config`, `detect-only`, privileged, PATH-mutating, shell-profile-mutating, GUI, login, token, and API-key steps stay outside automatic execution.
