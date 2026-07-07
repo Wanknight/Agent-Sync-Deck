@@ -207,6 +207,7 @@ Cover:
 - Manual-download, manual-config, confirm-required, installed, blocked, and commandless steps are skipped with reasons.
 - Independent failures do not stop later steps.
 - Dry-run mode plans without executing commands.
+- Successful install steps run `verifyCommand.command` when present and record verification output.
 
 - [x] **Step 2: Verify RED**
 
@@ -217,6 +218,8 @@ Expected: FAIL before `app/install-executor.mjs` exists.
 - [x] **Step 3: Implement guarded executor**
 
 Implement `createInstallRun(plan, options)` with injected `runCommand`, `approved`, `execute`, and `now` options.
+
+Installation success is not enough when a step has `verifyCommand.command`; run the verify command after install and mark the step `verify-failed` if verification fails.
 
 - [x] **Step 4: Verify GREEN**
 

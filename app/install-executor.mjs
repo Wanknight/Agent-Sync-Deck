@@ -10,6 +10,8 @@ function createEmptySummary() {
     executed: 0,
     succeeded: 0,
     failed: 0,
+    verified: 0,
+    verifyFailed: 0,
     skipped: 0,
   };
 }
@@ -87,15 +89,32 @@ export async function createInstallRun(plan, options = {}) {
     const result = await runCommand(step.command, step);
     const finishedAt = now();
     const succeeded = result.exitCode === 0;
-    summary[succeeded ? "succeeded" : "failed"] += 1;
+    let verify = null;
+    if (succeeded && step.verifyCommand?.command) {
+      verify = await runCommand(step.verifyCommand.command, { ...step, verify: true });
+    }
+    const verified = verify ? verify.exitCode === 0 : null;
+    if (!succeeded) {
+      summary.failed += 1;
+    } else if (verified === false) {
+      summary.verifyFailed += 1;
+    } else {
+      summary.succeeded += 1;
+      if (verified === true) summary.verified += 1;
+    }
     steps.push({
       id: step.id,
       label: step.label,
       command: step.command,
-      status: succeeded ? "succeeded" : "failed",
+      status: !succeeded ? "failed" : verified === false ? "verify-failed" : "succeeded",
       exitCode: result.exitCode,
       stdout: result.stdout || "",
       stderr: result.stderr || "",
+      verified,
+      verifyCommand: step.verifyCommand?.command || null,
+      verifyExitCode: verify?.exitCode ?? null,
+      verifyStdout: verify?.stdout || "",
+      verifyStderr: verify?.stderr || "",
       startedAt,
       finishedAt,
     });
