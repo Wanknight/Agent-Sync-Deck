@@ -226,3 +226,29 @@ Installation success is not enough when a step has `verifyCommand.command`; run 
 Run: `node --test app/install-executor.test.mjs`
 
 Expected: PASS.
+
+### Task 7: Add Package Manager Availability Detection
+
+**Files:**
+- Modify: `app/readiness.mjs`
+- Modify: `app/readiness.test.mjs`
+- Modify: `app/deployment.mjs`
+- Modify: `app/deployment.test.mjs`
+
+- [x] **Step 1: Write failing readiness tests**
+
+Assert that Windows readiness reports `packageManager.id === "winget"` and macOS readiness reports `packageManager.id === "homebrew"`, with `ok` or `missing` status based on command detection.
+
+- [x] **Step 2: Implement package manager probes**
+
+Use `winget --version` on Windows and `brew --version` on macOS. Unknown platforms return a manual package manager record.
+
+- [x] **Step 3: Project package manager status into deployment plan**
+
+Prefer `readiness.packageManager` over the static package-manager fallback in `createDeploymentPlan()`.
+
+- [x] **Step 4: Verify GREEN**
+
+Run: `node --test app/readiness.test.mjs app/deployment.test.mjs`
+
+Expected: PASS.

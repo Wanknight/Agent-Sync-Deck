@@ -127,6 +127,21 @@ const accountChecks = [
   },
 ];
 
+const packageManagers = {
+  win32: {
+    id: "winget",
+    label: "Windows Package Manager",
+    candidate: { command: "winget", args: ["--version"] },
+    installHint: "Install App Installer from Microsoft Store to enable winget.",
+  },
+  darwin: {
+    id: "homebrew",
+    label: "Homebrew",
+    candidate: { command: "brew", args: ["--version"] },
+    installHint: "Install Homebrew from https://brew.sh before running automated installs.",
+  },
+};
+
 function pathJoin(runtime, ...segments) {
   return runtime.platform === "win32" ? win32.join(...segments) : posix.join(...segments);
 }
@@ -425,12 +440,46 @@ function checkAccount(definition, runtime) {
   };
 }
 
+async function checkPackageManager(runtime) {
+  const definition = packageManagers[runtime.platform] || {
+    id: "manual",
+    label: "Manual install",
+    candidate: null,
+    installHint: "This platform is not supported by the first deployment preview.",
+  };
+
+  if (!definition.candidate) {
+    return {
+      id: definition.id,
+      label: definition.label,
+      status: "manual",
+      version: null,
+      path: null,
+      evidence: "no package manager probe for this platform",
+      installHint: definition.installHint,
+    };
+  }
+
+  const result = await runCandidate(definition.candidate, runtime);
+  return {
+    id: definition.id,
+    label: definition.label,
+    status: result.ok ? "ok" : "missing",
+    version: result.output || null,
+    path: result.commandPath,
+    evidence: [definition.candidate.command, ...definition.candidate.args].join(" "),
+    error: result.error,
+    installHint: result.ok ? null : definition.installHint,
+  };
+}
+
 export async function getReadiness(overrides = {}) {
   const runtime = createRuntime(overrides);
   const commandChecks = commandChecksFromMetadata();
   const commandResults = await Promise.all(commandChecks.map((definition) => checkCommand(definition, runtime)));
   const pathResults = pathChecks.map((definition) => checkPath(definition, runtime));
   const accountResults = accountChecks.map((definition) => checkAccount(definition, runtime));
+  const packageManager = await checkPackageManager(runtime);
   const checks = [...commandResults, ...pathResults, ...accountResults];
   const summary = checks.reduce(
     (accumulator, check) => {
@@ -452,6 +501,7 @@ export async function getReadiness(overrides = {}) {
       homeDir: runtime.homeDir,
       supportedTargets: ["windows", "macos"],
     },
+    packageManager,
     accounts: accountResults,
     summary,
     checks,

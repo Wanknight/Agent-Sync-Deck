@@ -49,6 +49,7 @@ test("detects Windows environment paths, commands, and account signals", async (
         git: { path: "C:\\Program Files\\Git\\cmd\\git.exe", output: "git version 2.48.1.windows.1" },
         node: { path: "C:\\Program Files\\nodejs\\node.exe", output: "v24.12.0" },
         "npm.cmd": { path: "C:\\Program Files\\nodejs\\npm.cmd", output: "11.6.2" },
+        winget: { path: "C:\\Users\\Ada\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe", output: "v1.9.0" },
         claude: { path: "C:\\Users\\Ada\\AppData\\Roaming\\npm\\claude.cmd", output: "1.0.0" },
       },
     }),
@@ -60,6 +61,9 @@ test("detects Windows environment paths, commands, and account signals", async (
   assert.equal(readiness.checks.find((check) => check.id === "npm").status, "ok");
   assert.equal(readiness.checks.find((check) => check.id === "claude").source.reference, "EchoBird public install metadata");
   assert.match(readiness.checks.find((check) => check.id === "npm").evidence, /npm\.cmd --version/);
+  assert.equal(readiness.packageManager.id, "winget");
+  assert.equal(readiness.packageManager.status, "ok");
+  assert.match(readiness.packageManager.version, /v1\.9\.0/);
   assert.equal(readiness.accounts.find((check) => check.id === "codex_account").status, "ok");
 });
 
@@ -78,6 +82,7 @@ test("detects macOS environment paths and keeps optional tools non-blocking", as
         git: { path: "/usr/bin/git", output: "git version 2.45.0" },
         node: { path: "/opt/homebrew/bin/node", output: "v22.0.0" },
         npm: { path: "/opt/homebrew/bin/npm", output: "10.8.0" },
+        brew: { path: "/opt/homebrew/bin/brew", output: "Homebrew 4.5.0" },
       },
     }),
   );
@@ -87,7 +92,23 @@ test("detects macOS environment paths and keeps optional tools non-blocking", as
   assert.equal(readiness.checks.find((check) => check.id === "codex_desktop").path, "/Users/ada/Library/Application Support/OpenAI/Codex");
   assert.equal(readiness.checks.find((check) => check.id === "pipx").required, false);
   assert.equal(readiness.checks.find((check) => check.id === "codex").source.reference, "EchoBird public install metadata");
+  assert.equal(readiness.packageManager.id, "homebrew");
+  assert.equal(readiness.packageManager.status, "ok");
   assert.equal(readiness.summary.requiredMissing, 2);
+});
+
+test("marks package manager missing without blocking read-only readiness", async () => {
+  const readiness = await getReadiness(
+    createHarness({
+      platform: "win32",
+      homeDir: "C:\\Users\\Ada",
+      commands: {},
+    }),
+  );
+
+  assert.equal(readiness.packageManager.id, "winget");
+  assert.equal(readiness.packageManager.status, "missing");
+  assert.match(readiness.packageManager.installHint, /App Installer/);
 });
 
 test("marks installed Claude as repairable when first-run settings are missing", async () => {

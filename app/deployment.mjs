@@ -155,7 +155,7 @@ function summarize(steps) {
 
 export function createDeploymentPlan(readiness) {
   const os = readiness?.platform?.os || "unknown";
-  const manager = packageManagers[os] || {
+  const manager = readiness?.packageManager || packageManagers[os] || {
     id: "manual",
     label: "Manual install",
     detectCommand: null,

@@ -6,6 +6,7 @@ import { createDeploymentPlan } from "./deployment.mjs";
 test("creates a Windows deployment plan from tool metadata", () => {
   const readiness = {
     platform: { os: "win32", arch: "x64" },
+    packageManager: { id: "winget", label: "Windows Package Manager", status: "ok", version: "v1.9.0", path: "C:\\winget.exe" },
     checks: [
       { id: "git", status: "missing", required: true, kind: "command" },
       { id: "node", status: "ok", required: true, kind: "command", path: "C:\\Program Files\\nodejs\\node.exe" },
@@ -24,6 +25,8 @@ test("creates a Windows deployment plan from tool metadata", () => {
 
   assert.equal(plan.mode, "new-machine-deploy");
   assert.equal(plan.platform.packageManager.id, "winget");
+  assert.equal(plan.platform.packageManager.status, "ok");
+  assert.equal(plan.platform.packageManager.version, "v1.9.0");
   assert.deepEqual(plan.summary, { total: 8, installed: 3, missing: 3, repairable: 1, manual: 1, failed: 0, blocked: 0 });
 
   const git = plan.steps.find((step) => step.id === "git");
@@ -59,6 +62,7 @@ test("creates a Windows deployment plan from tool metadata", () => {
 test("keeps standalone Codex install available when Node or npm are missing", () => {
   const readiness = {
     platform: { os: "darwin", arch: "arm64" },
+    packageManager: { id: "homebrew", label: "Homebrew", status: "missing", installHint: "Install Homebrew." },
     checks: [
       { id: "git", status: "ok", required: true },
       { id: "node", status: "missing", required: true },
@@ -75,6 +79,8 @@ test("keeps standalone Codex install available when Node or npm are missing", ()
   const plan = createDeploymentPlan(readiness);
 
   assert.equal(plan.platform.packageManager.id, "homebrew");
+  assert.equal(plan.platform.packageManager.status, "missing");
+  assert.equal(plan.platform.packageManager.installHint, "Install Homebrew.");
   assert.equal(plan.steps.find((step) => step.id === "node").command, "brew install node");
   assert.equal(plan.steps.find((step) => step.id === "claude").command, "curl -fsSL https://claude.ai/install.sh | bash");
 

@@ -58,4 +58,6 @@ They do not copy login state, tokens, raw sessions, caches, or opaque applicatio
 - `recommendedCommand`
 - `fallbackCommands`
 
+The readiness API also reports package manager availability (`winget` on Windows, `homebrew` on macOS) so the deployment plan can show whether package-manager-backed install commands are currently usable.
+
 The dashboard and local APIs still default to planning and authorization preview. The P1 install executor is test-covered and only runs `auto-safe` + `installable` + `missing` steps when a caller provides explicit batch approval and execution intent. `manual-download`, `manual-config`, `detect-only`, privileged, PATH-mutating, shell-profile-mutating, GUI, login, token, and API-key steps stay outside automatic execution.
