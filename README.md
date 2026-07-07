@@ -1,8 +1,8 @@
 # Agent-Deck
 
-Agent-Deck is a desktop-first GUI concept for restoring an AI Agent workbench on a new machine.
+Agent-Deck is a desktop-first GUI concept for assembling and restoring an AI Agent workbench on a new machine.
 
-The current implementation is a static, runnable UI prototype focused on the new-machine restore flow. It intentionally leaves real restore actions for later.
+The current implementation is a runnable local prototype focused on read-only detection, declarative restore planning, Deck profile export/import preview, and continuity handoff generation. It intentionally leaves real install and restore execution for later phases.
 
 ## Run the UI
 
@@ -22,9 +22,25 @@ http://localhost:4173
 
 - Desktop-style GUI shell
 - New-machine restore overview
-- Environment readiness page
-- Account login orchestration page
-- Deck resource browser
-- Restore plan preview
-- Continuity handoff page
+- Read-only environment readiness API and page
+- Deployment plan preview for missing foundation tools
+- Deck resource browser backed by local profile scanning
+- Deck profile export/import preview for source-to-destination transfer
+- Restore plan preview with safe, manual, blocked, conflict, and excluded items
+- Continuity handoff page and continuation prompt generation
 - Health check page
+
+## Local APIs
+
+- `GET /api/readiness`
+- `GET /api/deployment-plan`
+- `GET /api/deck-profile`
+- `GET /api/deck-profile-export`
+- `GET /api/deck-profile-import`
+- `GET /api/deck-profile-import?path=<encoded-local-json-path>`
+- `GET /api/restore-plan`
+- `GET /api/continuity`
+
+The export/import APIs return inspectable JSON only. `deck-profile-export` wraps the scanned Deck profile with source-machine provenance. `deck-profile-import?path=...` reads a local exported JSON file, validates its schema, and reports provenance before any restore planning.
+
+They do not copy login state, tokens, raw sessions, caches, or opaque application databases.

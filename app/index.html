@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Agent-Deck</title>
+    <title>Agent-Deck 声明式恢复</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -13,163 +13,180 @@
           <div class="brand-mark">AD</div>
           <div>
             <div class="brand-name">Agent-Deck</div>
-            <div class="brand-subtitle">New machine restore</div>
+            <div class="brand-subtitle">Declarative restore</div>
           </div>
         </div>
 
-        <nav class="nav-list" aria-label="Main navigation">
-          <button class="nav-item active" data-view="overview" title="Overview">
-            <span class="nav-icon">⌂</span>
-            <span>总览</span>
+        <nav class="nav-list" aria-label="主导航">
+          <button class="nav-item active" data-view="overview" title="全局仪表盘">
+            <span class="nav-icon">01</span>
+            <span>全局仪表盘</span>
           </button>
-          <button class="nav-item" data-view="environment" title="Environment">
-            <span class="nav-icon">◈</span>
-            <span>环境</span>
+          <button class="nav-item" data-view="environment" title="环境部署">
+            <span class="nav-icon">02</span>
+            <span>环境部署</span>
           </button>
-          <button class="nav-item" data-view="accounts" title="Accounts">
-            <span class="nav-icon">●</span>
-            <span>账号</span>
+          <button class="nav-item" data-view="profile" title="甲板声明">
+            <span class="nav-icon">03</span>
+            <span>甲板声明</span>
           </button>
-          <button class="nav-item" data-view="deck" title="Deck">
-            <span class="nav-icon">▦</span>
-            <span>甲板</span>
-          </button>
-          <button class="nav-item" data-view="restore" title="Restore plan">
-            <span class="nav-icon">↧</span>
+          <button class="nav-item" data-view="restore" title="恢复计划">
+            <span class="nav-icon">04</span>
             <span>恢复计划</span>
           </button>
-          <button class="nav-item" data-view="continuity" title="Continuity">
-            <span class="nav-icon">↪</span>
-            <span>续接</span>
-          </button>
-          <button class="nav-item" data-view="health" title="Health">
-            <span class="nav-icon">✓</span>
-            <span>健康检查</span>
+          <button class="nav-item" data-view="health" title="健康与续接">
+            <span class="nav-icon">05</span>
+            <span>健康与续接</span>
           </button>
         </nav>
 
         <div class="repo-card">
-          <div class="repo-label">Connected deck</div>
-          <div class="repo-name">agent-deck-main</div>
-          <div class="repo-meta">Git • 18 resources • 4 pending</div>
+          <div class="repo-label">P0 推理约束</div>
+          <div class="repo-name">第一性原理 / 贝叶斯 / 奥卡姆剃刀</div>
+          <div class="repo-meta">只做声明式恢复闭环，不迁移登录态和原始 session。</div>
         </div>
       </aside>
 
       <main class="workspace">
         <header class="topbar">
           <div>
-            <h1 id="view-title">新机还原总览</h1>
-            <p id="view-subtitle">从空白电脑恢复到可继续工作的 AI Agent 工作台。</p>
+            <h1 id="view-title">全局仪表盘</h1>
+            <p id="view-subtitle">从旧环境导出甲板声明，在新环境预览恢复、半自动执行并验证可继续工作。</p>
           </div>
           <div class="topbar-actions">
             <span class="platform-pill" id="platform-pill">Windows / macOS</span>
-            <button class="icon-button" data-refresh-readiness title="Refresh">⟳</button>
-            <button class="primary-button">开始恢复</button>
+            <button class="icon-button" data-refresh-readiness title="刷新检测" aria-label="刷新检测">↻</button>
+            <button class="primary-button" data-target-view="restore">查看恢复计划</button>
           </div>
         </header>
 
         <section class="view active" id="overview">
-          <div class="restore-flow">
-            <div class="flow-step complete">
-              <span>1</span>
-              <div>
-                <strong>连接甲板仓库</strong>
-                <small>profile.json loaded</small>
+          <div class="dashboard-hero">
+            <article class="hero-panel">
+              <div class="panel-kicker">声明式恢复闭环</div>
+              <div class="hero-score">
+                <strong id="readiness-score">0%</strong>
+                <span id="readiness-score-label">等待检测</span>
               </div>
-            </div>
-            <div class="flow-step active">
-              <span>2</span>
-              <div>
-                <strong>检查新机环境</strong>
-                <small>2 blockers</small>
+              <div class="progress-track">
+                <div class="progress-fill" id="readiness-progress" style="width: 0%"></div>
               </div>
-            </div>
-            <div class="flow-step">
-              <span>3</span>
-              <div>
-                <strong>确认恢复计划</strong>
-                <small>12 actions</small>
+              <p id="overview-deployment-line">正在读取本机环境、甲板声明和恢复计划。</p>
+              <div class="hero-actions">
+                <button class="primary-button" data-target-view="profile">甲板声明</button>
+                <button class="secondary-button" data-target-view="health">健康与续接</button>
               </div>
-            </div>
-            <div class="flow-step">
-              <span>4</span>
-              <div>
-                <strong>完成健康检查</strong>
-                <small>not started</small>
+            </article>
+
+            <article class="panel restore-map">
+              <div class="panel-header compact">
+                <div>
+                  <h2>恢复地图</h2>
+                  <p>扫描导出、连接声明、预览恢复、健康验证。</p>
+                </div>
+                <span class="status warning" id="restore-map-status">检测中</span>
               </div>
-            </div>
+              <div class="restore-flow">
+                <div class="flow-step complete">
+                  <span>1</span>
+                  <div>
+                    <strong>旧机扫描</strong>
+                    <small id="flow-profile">等待甲板声明</small>
+                  </div>
+                </div>
+                <div class="flow-step active">
+                  <span>2</span>
+                  <div>
+                    <strong>新机检测</strong>
+                    <small id="flow-detect">等待检测</small>
+                  </div>
+                </div>
+                <div class="flow-step">
+                  <span>3</span>
+                  <div>
+                    <strong>恢复预览</strong>
+                    <small id="flow-restore">等待计划</small>
+                  </div>
+                </div>
+                <div class="flow-step">
+                  <span>4</span>
+                  <div>
+                    <strong>健康续接</strong>
+                    <small id="flow-continuity">等待 handoff</small>
+                  </div>
+                </div>
+              </div>
+            </article>
           </div>
 
-          <div class="overview-grid">
-            <article class="summary-panel span-2">
+          <div class="metric-row dashboard-metrics">
+            <article class="metric">
+              <span>底座就绪</span>
+              <strong id="metric-installed">0</strong>
+              <small>工具与账号</small>
+            </article>
+            <article class="metric danger-metric">
+              <span>待处理</span>
+              <strong id="metric-pending">0</strong>
+              <small>缺失、冲突、阻塞、手动</small>
+            </article>
+            <article class="metric warning-metric">
+              <span>可恢复资源</span>
+              <strong id="metric-resources">0</strong>
+              <small>Skills / rules / MCP / handoffs</small>
+            </article>
+            <article class="metric manual-metric">
+              <span>安全排除</span>
+              <strong id="metric-ignored">0</strong>
+              <small>登录态、缓存、原始会话</small>
+            </article>
+          </div>
+
+          <div class="dashboard-grid">
+            <article class="panel foundation-grid">
               <div class="panel-header">
                 <div>
-                  <h2>恢复概况</h2>
-                  <p>当前电脑距离目标甲板还有 12 个动作。</p>
+                  <h2>底座安装状态</h2>
+                  <p>环境部署情况来自 readiness 和 deployment plan。</p>
                 </div>
-                <span class="status warning">需要处理</span>
+                <span class="status warning" id="foundation-status">检测中</span>
               </div>
-              <div class="metric-row">
-                <div class="metric">
-                  <strong>18</strong>
-                  <span>资源</span>
-                </div>
-                <div class="metric">
-                  <strong>12</strong>
-                  <span>待恢复</span>
-                </div>
-                <div class="metric">
-                  <strong>4</strong>
-                  <span>需确认</span>
-                </div>
-                <div class="metric">
-                  <strong>2</strong>
-                  <span>阻塞</span>
-                </div>
-              </div>
+              <div class="foundation-matrix" id="foundation-matrix"></div>
             </article>
 
-            <article class="summary-panel">
-              <div class="panel-header compact">
-                <h2>环境</h2>
-                <span class="status warning" id="overview-environment-status">检测中</span>
-              </div>
-              <ul class="compact-list">
-                <li><span class="dot warning"></span><span id="overview-environment-line">等待检测结果</span></li>
-              </ul>
-            </article>
-
-            <article class="summary-panel">
-              <div class="panel-header compact">
-                <h2>账号</h2>
-                <span class="status warning" id="overview-accounts-status">待登录</span>
-              </div>
-              <ul class="compact-list">
-                <li><span class="dot warning"></span><span id="overview-accounts-line">等待检测结果</span></li>
-              </ul>
-            </article>
-
-            <article class="summary-panel span-2">
+            <article class="panel deck-recovery-board">
               <div class="panel-header">
                 <div>
-                  <h2>下一步</h2>
-                  <p>先修复基础环境，再恢复技能、MCP 和记忆。</p>
+                  <h2>待恢复甲板</h2>
+                  <p>恢复队列把可自动项、冲突项、手动项和排除项分组。</p>
+                </div>
+                <span class="status warning" id="deck-recovery-status">待恢复</span>
+              </div>
+              <div class="deck-lanes" id="deck-lanes"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header compact">
+                <div>
+                  <h2>原则落点</h2>
+                  <p>第一性原理、贝叶斯、奥卡姆剃刀会直接影响 P0 范围。</p>
                 </div>
               </div>
-              <div class="action-stack">
-                <button class="action-item" data-target-view="environment">
-                  <span>安装 Claude Code 与 Codex CLI</span>
-                  <strong>打开环境页</strong>
-                </button>
-                <button class="action-item" data-target-view="accounts">
-                  <span>完成 Claude Code 登录</span>
-                  <strong>打开账号页</strong>
-                </button>
-                <button class="action-item" data-target-view="restore">
-                  <span>预览 12 项恢复动作</span>
-                  <strong>查看计划</strong>
-                </button>
+              <div class="principle-list">
+                <span><strong>第一性原理</strong> 工具、账号、资源、续接、验证。</span>
+                <span><strong>贝叶斯</strong> 现有证据支持先补声明式恢复闭环。</span>
+                <span><strong>奥卡姆剃刀</strong> P0 不做云同步、token 迁移和原始 session 复制。</span>
               </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-header compact">
+                <div>
+                  <h2>安全边界</h2>
+                  <p>明确告诉用户哪些内容不会进入恢复包。</p>
+                </div>
+              </div>
+              <div class="compact-list" id="safety-boundary-list"></div>
             </article>
           </div>
         </section>
@@ -179,27 +196,21 @@
             <article class="panel wide">
               <div class="panel-header">
                 <div>
-                  <h2>基础工具</h2>
-                  <p>桌面端执行安装与修复，底层动作仅作为详情展示。</p>
+                  <h2>环境部署</h2>
+                  <p>只读检测 Git、Node、npm、Python、Claude Code、Codex 与账号信号。</p>
                 </div>
                 <button class="secondary-button" data-refresh-readiness>重新检测</button>
               </div>
               <div class="meta-line" id="readiness-meta">等待首次检测</div>
-              <div class="meta-line">每 10 秒自动刷新一次</div>
               <div class="status-strip" id="environment-status-strip"></div>
-              <div class="tool-list" id="tool-list">
-                <div class="tool-card">
-                  <div>
-                    <strong>正在检测</strong>
-                    <span>读取本机工具链状态</span>
-                  </div>
-                  <span class="status warning">loading</span>
-                </div>
-              </div>
+              <div class="tool-list" id="tool-list"></div>
             </article>
             <article class="panel">
               <div class="panel-header compact">
-                <h2>安装队列</h2>
+                <div>
+                  <h2>底座安装队列</h2>
+                  <p>按依赖和状态排序的下一步动作。</p>
+                </div>
                 <span class="status warning" id="install-queue-status">检测中</span>
               </div>
               <div class="queue-list" id="install-queue"></div>
@@ -207,41 +218,17 @@
           </div>
         </section>
 
-        <section class="view" id="accounts">
-          <div class="section-grid">
-            <article class="panel wide">
-              <div class="panel-header">
-                <div>
-                  <h2>账号状态</h2>
-                  <p>不迁移 token，只引导官方登录并重新检测。</p>
-                </div>
-                <button class="secondary-button" data-refresh-readiness>重新检测</button>
-              </div>
-              <div class="meta-line" id="accounts-meta">等待首次检测</div>
-              <div class="status-strip" id="accounts-status-strip"></div>
-              <div class="account-list" id="account-list"></div>
-            </article>
-            <article class="panel">
-              <h2>登录策略</h2>
-              <p class="body-copy">Agent-Deck 不复制 OAuth、cookie、设备指纹或 auth.json。登录完成后，配置恢复会继续执行。</p>
-            </article>
-          </div>
-        </section>
-
-        <section class="view" id="deck">
+        <section class="view" id="profile">
           <div class="panel">
             <div class="panel-header">
               <div>
-                <h2>甲板资源</h2>
-                <p>从同步仓库读取，按资源而不是文件展示。</p>
+                <h2>甲板声明</h2>
+                <p>Git 化 profile、资源分组、风险标记和明确排除项。</p>
               </div>
-              <div class="segmented">
-                <button class="selected">全部</button>
-                <button>Claude</button>
-                <button>Codex</button>
-              </div>
+              <span class="status warning" id="profile-status">等待扫描</span>
             </div>
-            <div class="resource-table" id="resource-table"></div>
+            <div class="status-strip" id="profile-status-strip"></div>
+            <div class="deck-profile-grid" id="deck-profile-grid"></div>
           </div>
         </section>
 
@@ -250,48 +237,39 @@
             <div class="panel-header">
               <div>
                 <h2>恢复计划</h2>
-                <p>执行前确认所有新增、覆盖、跳过和待授权动作。</p>
+                <p>差异预览，默认不覆盖；冲突、登录、MCP env、外部授权必须人工确认。</p>
               </div>
-              <button class="primary-button">执行已选动作</button>
+              <button class="primary-button" data-run-deployment>刷新恢复预览</button>
             </div>
-            <div class="restore-list" id="restore-list"></div>
-          </div>
-        </section>
-
-        <section class="view" id="continuity">
-          <div class="section-grid">
-            <article class="panel wide">
-              <div class="panel-header">
-                <div>
-                  <h2>续接材料</h2>
-                  <p>不复制原始 session，恢复 handoff、checkpoint 和 plan。</p>
-                </div>
-                <button class="secondary-button">生成提示词</button>
-              </div>
-              <div class="handoff-list" id="handoff-list"></div>
-            </article>
-            <article class="panel">
-              <h2>续接提示</h2>
-              <div class="prompt-preview">
-                你之前在 desktop-win 上有一个未完成任务。当前目标是继续设计 Agent-Deck 新机还原 GUI。请先阅读 handoff，然后从 Restore Plan 页面结构继续。
-              </div>
-            </article>
+            <div class="status-strip" id="restore-status-strip"></div>
+            <div class="restore-plan-board" id="restore-plan-board"></div>
           </div>
         </section>
 
         <section class="view" id="health">
-            <div class="panel">
+          <div class="section-grid">
+            <article class="panel wide">
               <div class="panel-header">
                 <div>
-                  <h2>健康检查</h2>
-                  <p>恢复后的成功、警告、失败和待人工事项。</p>
+                  <h2>健康与续接</h2>
+                  <p>恢复后验证工具、账号、资源落位，并生成 Claude/Codex 续接提示词。</p>
                 </div>
                 <button class="secondary-button" data-refresh-readiness>重新检测</button>
               </div>
               <div class="meta-line" id="health-meta">等待首次检测</div>
               <div class="status-strip" id="health-status-strip"></div>
               <div class="health-grid" id="health-grid"></div>
-            </div>
+            </article>
+            <article class="panel">
+              <div class="panel-header compact">
+                <div>
+                  <h2>Continuity</h2>
+                  <p>不复制原始 session，只恢复 handoff/checkpoint/plan。</p>
+                </div>
+              </div>
+              <div class="continuity-list" id="continuity-list"></div>
+            </article>
+          </div>
         </section>
       </main>
     </div>
