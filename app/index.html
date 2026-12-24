@@ -273,6 +273,30 @@
             <div class="status-strip" id="restore-status-strip"></div>
             <div class="restore-plan-board" id="restore-plan-board"></div>
           </div>
+
+          <div class="panel a1-panel" id="sync-center-panel">
+            <div class="panel-header">
+              <div>
+                <h2>同步中心（A2）</h2>
+                <p>自动检测入队、一键发布、确认接收、备份与一键还原。删除、冲突、异常熔断必须人工处理。</p>
+              </div>
+              <div class="card-actions">
+                <button class="secondary-button" id="btn-sync-check" type="button">立即检查</button>
+                <button class="secondary-button" id="btn-sync-pause" type="button">暂停/恢复</button>
+              </div>
+            </div>
+            <div class="a1-snapshot-bar">
+              <input id="sync-repo-input" class="compact-input" type="text" placeholder="私有 Git 仓库 URL 或本地裸仓库路径" />
+              <button class="secondary-button" id="btn-sync-bind" type="button">连接仓库</button>
+              <button class="primary-button" id="btn-sync-publish" type="button">一键发布选中项</button>
+              <button class="primary-button" id="btn-sync-apply" type="button">应用接收选中项</button>
+            </div>
+            <div class="meta-line" id="sync-status-meta">尚未连接同步仓库</div>
+            <div class="status-strip" id="sync-status-strip"></div>
+            <div class="compact-list" id="sync-safety-alerts"></div>
+            <div class="restore-plan-board" id="sync-plan-groups"></div>
+            <div class="compact-list" id="sync-restore-points"></div>
+          </div>
         </section>
 
         <section class="view" id="health">

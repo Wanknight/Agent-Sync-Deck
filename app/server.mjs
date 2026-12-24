@@ -27,6 +27,7 @@ import { projectResourceForSharing } from "./policy.mjs";
 import { getReadiness } from "./readiness.mjs";
 import { exportSnapshot, importSnapshot, previewSnapshot } from "./snapshot.mjs";
 import { openStateStore, resolveDefaultAppDataDir } from "./state-store.mjs";
+import { createSyncService } from "./sync-service.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT || 4173);
@@ -197,12 +198,20 @@ function createRuntimeContext(options = {}) {
   const stateStore = options.stateStore || openStateStore({ dbPath: join(appDataDir, "state.db"), ...options });
   const allowedImportRoots = options.allowedImportRoots || [snapshotsRoot];
   const sessionToken = options.sessionToken || randomBytes(24).toString("hex");
+  const syncService = options.syncService || createSyncService({
+    stateStore,
+    appDataDir,
+    homeDir: options.homeDir,
+    platform: options.platform,
+    gitRunner: options.gitRunner,
+  });
   const previews = new Map();
   let lastManifest = null;
   return {
     appDataDir,
     snapshotsRoot,
     stateStore,
+    syncService,
     allowedImportRoots,
     sessionToken,
     previews,
@@ -566,6 +575,54 @@ export async function handleApi(route, services = {}) {
         ...comparison,
       },
     };
+  }
+
+  // --- A2 Sync Center routes ---
+  if (pathname.startsWith("/api/sync/")) {
+    if (!context?.syncService) {
+      return apiError(503, "sync_service_unavailable", "Sync service is not initialized.");
+    }
+    const sync = context.syncService;
+
+    if (pathname === "/api/sync/status" && method === "GET") {
+      return { statusCode: 200, body: sync.getStatus() };
+    }
+    if (pathname === "/api/sync/bind" && method === "POST") {
+      const res = await sync.bindRepository(body);
+      return { statusCode: res.ok ? 200 : res.statusCode || 400, body: res };
+    }
+    if (pathname === "/api/sync/check" && method === "POST") {
+      const res = await sync.check();
+      return { statusCode: res.ok ? 200 : res.statusCode || 400, body: res };
+    }
+    if (pathname === "/api/sync/publish" && method === "POST") {
+      const res = await sync.publish(body);
+      return { statusCode: res.ok ? 200 : res.statusCode || 409, body: res };
+    }
+    if (pathname === "/api/sync/apply" && method === "POST") {
+      const res = sync.apply(body);
+      return { statusCode: res.ok ? 200 : res.statusCode || 409, body: res };
+    }
+    if (pathname === "/api/sync/undo" && method === "POST") {
+      const res = sync.undo(body);
+      return { statusCode: res.ok ? 200 : 409, body: res };
+    }
+    if (pathname === "/api/sync/rollback" && method === "POST") {
+      const res = sync.rollback(body);
+      return { statusCode: res.ok ? 200 : 409, body: res };
+    }
+    if (pathname === "/api/sync/pause" && method === "POST") {
+      const res = sync.pause(body);
+      return { statusCode: res.ok ? 200 : 400, body: res };
+    }
+    if (pathname === "/api/sync/resume" && method === "POST") {
+      const res = sync.resume(body);
+      return { statusCode: res.ok ? 200 : 400, body: res };
+    }
+    if (pathname === "/api/sync/policy" && method === "POST") {
+      const res = sync.setAutoPublish(body);
+      return { statusCode: 200, body: res };
+    }
   }
 
   return null;

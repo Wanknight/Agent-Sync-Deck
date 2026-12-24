@@ -29,6 +29,8 @@ let continuity = null;
 let unifiedInventory = null;
 let latestPreview = null;
 let latestSnapshotResult = null;
+let syncStatus = null;
+let latestSyncPlan = null;
 
 function sessionToken() {
   return document.querySelector?.('meta[name="agent-deck-token"]')?.content || "";
@@ -361,6 +363,85 @@ function renderUnifiedInventory() {
   }
 }
 
+function renderSyncCenter() {
+  const metaEl = document.querySelector("#sync-status-meta");
+  if (!metaEl) return;
+  if (!syncStatus) {
+    setText("#sync-status-meta", "尚未读取同步状态");
+    return;
+  }
+  const binding = syncStatus.binding;
+  const pauseText = syncStatus.syncPaused ? `已暂停 (${syncStatus.pauseReason || "paused"})` : "运行中";
+  setText(
+    "#sync-status-meta",
+    binding
+      ? `仓库: ${binding.destination} / 分支: ${binding.branch || "main"} / 状态: ${pauseText} / 上次检查: ${syncStatus.lastCheckedAt || "未检查"}`
+      : `尚未连接同步仓库 / 状态: ${pauseText}`,
+  );
+  const strip = document.querySelector("#sync-status-strip");
+  if (strip && latestSyncPlan?.summary) {
+    const s = latestSyncPlan.summary;
+    strip.innerHTML = [
+      { label: "待接收", value: String(s.pendingReceive || 0) },
+      { label: "待发布", value: String(s.pendingPublish || 0) },
+      { label: "需决定", value: String(s.needsDecision || 0) },
+      { label: "仅本机", value: String(s.localOnly || 0) },
+      { label: "失败", value: String(s.failed || 0) },
+    ].map(renderStatusChip).join("");
+  }
+
+  const alertsEl = document.querySelector("#sync-safety-alerts");
+  if (alertsEl) {
+    const alerts = [
+      ...(latestSyncPlan?.anomalies?.alerts || []),
+      ...(syncStatus.recoveryReport || [])
+        .filter((r) => r.decision === "recovery-required")
+        .map((r) => ({ code: "recovery-required", message: `操作 ${r.operationId} 中断待人工核查，已自动暂停同步` })),
+    ];
+    alertsEl.innerHTML = alerts
+      .map((a) => `<div class="queue-item"><strong>安全防御：${escapeHtml(a.code)}</strong><span>${escapeHtml(a.message)}</span></div>`)
+      .join("");
+  }
+
+  const groupsEl = document.querySelector("#sync-plan-groups");
+  if (groupsEl && latestSyncPlan?.groups) {
+    const sections = [
+      { key: "pendingReceive", title: "待接收", selectable: true, role: "recv" },
+      { key: "pendingPublish", title: "待发布", selectable: true, role: "pub" },
+      { key: "needsDecision", title: "需决定（默认不勾选）", selectable: false, role: "dec" },
+      { key: "failed", title: "失败与阻塞", selectable: false, role: "fail" },
+    ];
+    groupsEl.innerHTML = sections
+      .flatMap((sec) =>
+        (latestSyncPlan.groups[sec.key] || []).map((item) => `
+          <div class="restore-row">
+            <div>
+              <strong>${sec.selectable ? `<input type="checkbox" data-sync-role="${sec.role}" value="${escapeHtml(item.resourceId)}" ${item.autoSelectable ? "checked" : ""} /> ` : ""}${escapeHtml(item.logicalName)}</strong>
+              <span>${escapeHtml(sec.title)} / ${escapeHtml(item.action)}</span>
+              <span class="muted">${escapeHtml(item.reason || "")}</span>
+            </div>
+            <span class="status ${sec.key === "failed" ? "danger" : sec.key === "needsDecision" ? "warning" : "ok"}">${escapeHtml(item.action)}</span>
+          </div>
+        `),
+      )
+      .join("") || `<div class="empty-state">当前无待同步变更。</div>`;
+  }
+
+  const rpEl = document.querySelector("#sync-restore-points");
+  if (rpEl) {
+    const rps = (syncStatus.restorePoints || []).filter((r) => r.status === "active");
+    rpEl.innerHTML = rps
+      .map((rp) => `
+        <div class="queue-item">
+          <strong>还原点 ${escapeHtml(rp.restorePointId)}</strong>
+          <span>${rp.operationIds.length} 个操作 / ${escapeHtml(rp.createdAt)}</span>
+          <button class="small-button" data-rollback-rp="${escapeHtml(rp.restorePointId)}" type="button">整批还原</button>
+        </div>
+      `)
+      .join("");
+  }
+}
+
 function renderRestorePlan() {
   const host = document.querySelector("#restore-plan-board");
   if (!host) return;
@@ -441,6 +522,7 @@ function renderAll() {
   renderEnvironment();
   renderProfile();
   renderRestorePlan();
+  renderSyncCenter();
   renderHealth();
 }
 
@@ -476,8 +558,12 @@ async function refreshReadiness() {
           unifiedInventory = invData;
         }
       }
+      const syncRes = await fetch("/api/sync/status", { cache: "no-store" });
+      if (syncRes && syncRes.ok) {
+        syncStatus = await syncRes.json();
+      }
     } catch {
-      // Optional during unit tests without A1 inventory mock.
+      // Optional during unit tests without A1/A2 mocks.
     }
   } catch (error) {
     readiness = {
@@ -629,6 +715,89 @@ if (compareBtnEl && compareBtnEl.addEventListener) {
       latestSnapshotResult = `<div class="queue-item"><strong>比较失败</strong><span>${escapeHtml(error.message)}</span></div>`;
     }
     renderUnifiedInventory();
+  });
+}
+
+function selectedSyncIds(role) {
+  return [...(document.querySelectorAll?.(`[data-sync-role="${role}"]:checked`) || [])].map((el) => el.value);
+}
+
+const syncBindBtn = document.querySelector("#btn-sync-bind");
+if (syncBindBtn && syncBindBtn.addEventListener) {
+  syncBindBtn.addEventListener("click", async () => {
+    try {
+      const remoteUrl = document.querySelector("#sync-repo-input")?.value?.trim();
+      await postJson("/api/sync/bind", { remoteUrl });
+      await refreshReadiness();
+    } catch (error) {
+      setText("#sync-status-meta", `连接失败: ${error.message}`);
+    }
+  });
+}
+
+const syncCheckBtn = document.querySelector("#btn-sync-check");
+if (syncCheckBtn && syncCheckBtn.addEventListener) {
+  syncCheckBtn.addEventListener("click", async () => {
+    try {
+      latestSyncPlan = await postJson("/api/sync/check", {});
+      await refreshReadiness();
+    } catch (error) {
+      setText("#sync-status-meta", `检查失败: ${error.message}`);
+    }
+  });
+}
+
+const syncPubBtn = document.querySelector("#btn-sync-publish");
+if (syncPubBtn && syncPubBtn.addEventListener) {
+  syncPubBtn.addEventListener("click", async () => {
+    if (!latestSyncPlan?.planId) return;
+    try {
+      await postJson("/api/sync/publish", { planId: latestSyncPlan.planId, selectedIds: selectedSyncIds("pub") });
+      latestSyncPlan = await postJson("/api/sync/check", {});
+      await refreshReadiness();
+    } catch (error) {
+      setText("#sync-status-meta", `发布失败: ${error.message}`);
+    }
+  });
+}
+
+const syncApplyBtn = document.querySelector("#btn-sync-apply");
+if (syncApplyBtn && syncApplyBtn.addEventListener) {
+  syncApplyBtn.addEventListener("click", async () => {
+    if (!latestSyncPlan?.planId) return;
+    try {
+      await postJson("/api/sync/apply", { planId: latestSyncPlan.planId, selectedIds: selectedSyncIds("recv") });
+      latestSyncPlan = await postJson("/api/sync/check", {});
+      await refreshReadiness();
+    } catch (error) {
+      setText("#sync-status-meta", `应用失败: ${error.message}`);
+    }
+  });
+}
+
+const syncPauseBtn = document.querySelector("#btn-sync-pause");
+if (syncPauseBtn && syncPauseBtn.addEventListener) {
+  syncPauseBtn.addEventListener("click", async () => {
+    try {
+      await postJson(syncStatus?.syncPaused ? "/api/sync/resume" : "/api/sync/pause", {});
+      await refreshReadiness();
+    } catch (error) {
+      setText("#sync-status-meta", `切换暂停状态失败: ${error.message}`);
+    }
+  });
+}
+
+const syncRpHost = document.querySelector("#sync-restore-points");
+if (syncRpHost && syncRpHost.addEventListener) {
+  syncRpHost.addEventListener("click", async (event) => {
+    const button = event.target?.closest?.("[data-rollback-rp]");
+    if (!button) return;
+    try {
+      await postJson("/api/sync/rollback", { restorePointId: button.dataset.rollbackRp });
+      await refreshReadiness();
+    } catch (error) {
+      setText("#sync-status-meta", `整批还原失败: ${error.message}`);
+    }
   });
 }
 
