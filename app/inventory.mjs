@@ -286,6 +286,7 @@ export function scanUnifiedInventory(overrides = {}) {
   const skillRoots = [
     ["codex", pathJoin(os, homeDir, ".codex", "skills")],
     ["claude-code", pathJoin(os, homeDir, ".claude", "skills")],
+    ["antigravity", pathJoin(os, homeDir, ".gemini", "antigravity", "skills")],
   ];
 
   for (const [clientId, root] of skillRoots) {
@@ -423,6 +424,11 @@ export function scanUnifiedInventory(overrides = {}) {
         pathJoin(os, homeDir, ".claude", "CLAUDE.md"),
         pathJoin(os, homeDir, ".claude", "rules", "CLAUDE.md"),
       ],
+    },
+    {
+      logicalName: "antigravity-global-rules",
+      clientId: "antigravity",
+      candidates: [pathJoin(os, homeDir, ".gemini", "GEMINI.md")],
     },
   ];
 

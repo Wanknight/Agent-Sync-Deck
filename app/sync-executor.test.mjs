@@ -24,7 +24,13 @@ function makeTempDir(prefix) {
 test("blocks protected files and path traversal in target resolution", () => {
   const home = makeTempDir("exec-home");
   assert.throws(() => resolveSafeTargetPath({ homeDir: home, kind: "rule", logicalName: "auth.json", clientId: "codex" }), /protected/i);
+  assert.throws(() => resolveSafeTargetPath({ homeDir: home, kind: "rule", logicalName: "antigravity-unified-session", clientId: "antigravity" }), /protected/i);
+  assert.throws(() => resolveSafeTargetPath({ homeDir: home, kind: "rule", logicalName: "mcp_config.json", clientId: "antigravity" }), /protected/i);
   assert.throws(() => resolveSafeTargetPath({ homeDir: home, kind: "skill", logicalName: "../escape", clientId: "codex" }), /unsafe/i);
+  const antiSkillPath = resolveSafeTargetPath({ homeDir: home, kind: "skill", logicalName: "my-skill", clientId: "antigravity" });
+  assert.match(antiSkillPath, /\.gemini[\\/]antigravity[\\/]skills[\\/]my-skill$/);
+  const antiRulePath = resolveSafeTargetPath({ homeDir: home, kind: "rule", logicalName: "antigravity-global-rules", clientId: "antigravity" });
+  assert.match(antiRulePath, /\.gemini[\\/]GEMINI\.md$/);
   rmSync(home, { recursive: true, force: true });
 });
 

@@ -163,3 +163,25 @@ test("distinguishes missing target from present resource without deleting persis
   assert.equal(vanished.observations[0].missing, true);
   assert.equal(inv.diagnostics.some((d) => d.code === "target-missing"), true);
 });
+
+test("scans Antigravity user skills and GEMINI.md without touching builtin skills", (t) => {
+  const home = makeTempDir("inv-anti");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+
+  mkdirSync(join(home, ".gemini", "antigravity", "skills", "my-anti-skill"), { recursive: true });
+  mkdirSync(join(home, ".gemini", "antigravity", "builtin", "skills", "internal-skill"), { recursive: true });
+  writeFileSync(join(home, ".gemini", "antigravity", "skills", "my-anti-skill", "SKILL.md"), "# Anti Skill\n", "utf8");
+  writeFileSync(join(home, ".gemini", "antigravity", "builtin", "skills", "internal-skill", "SKILL.md"), "# Builtin\n", "utf8");
+  writeFileSync(join(home, ".gemini", "GEMINI.md"), "# Global Gemini Rules\r\nBe helpful.\r\n", "utf8");
+
+  const inv = scanUnifiedInventory({ homeDir: home, platform: "win32" });
+  const antiSkill = inv.resources.find((r) => r.logicalName === "my-anti-skill");
+  const builtinSkill = inv.resources.find((r) => r.logicalName === "internal-skill");
+  const antiRule = inv.resources.find((r) => r.logicalName === "antigravity-global-rules");
+
+  assert.ok(antiSkill);
+  assert.deepEqual(antiSkill.bindings, ["antigravity"]);
+  assert.equal(builtinSkill, undefined);
+  assert.ok(antiRule);
+  assert.deepEqual(antiRule.bindings, ["antigravity"]);
+});

@@ -22,6 +22,11 @@ const PROTECTED_FILENAMES = new Set([
   "history.jsonl",
   "config.toml",
   ".claude.json",
+  "antigravity-unified-session",
+  "conversation_summaries.db",
+  "antigravity_state.pbtxt",
+  "mcp_config.json",
+  "config.json",
 ]);
 
 function restrictDir(dirPath) {
@@ -48,19 +53,26 @@ export function resolveSafeTargetPath({ homeDir, kind, logicalName, clientId }) 
       ? resolve(homeDir, ".codex")
       : clientId === "claude-code"
         ? resolve(homeDir, ".claude")
-        : null;
+        : clientId === "antigravity"
+          ? resolve(homeDir, ".gemini")
+          : null;
   if (!baseRoot) {
     throw new Error(`Unsupported target clientId: ${clientId}`);
   }
 
   let candidate;
   if (kind === "skill") {
-    candidate = resolve(baseRoot, "skills", logicalName);
+    candidate =
+      clientId === "antigravity"
+        ? resolve(baseRoot, "antigravity", "skills", logicalName)
+        : resolve(baseRoot, "skills", logicalName);
   } else if (kind === "rule") {
     candidate =
       clientId === "codex"
         ? resolve(baseRoot, "AGENTS.md")
-        : resolve(baseRoot, "CLAUDE.md");
+        : clientId === "claude-code"
+          ? resolve(baseRoot, "CLAUDE.md")
+          : resolve(baseRoot, "GEMINI.md");
   } else {
     throw new Error(`Unsupported resource kind for A2 executor: ${kind}`);
   }
