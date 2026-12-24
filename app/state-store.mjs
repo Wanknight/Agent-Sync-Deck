@@ -170,6 +170,35 @@ function applySchemaV1(db) {
       root_path TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS resource_overrides (
+      resource_id TEXT PRIMARY KEY,
+      mode TEXT NOT NULL,
+      reason TEXT,
+      operation_id TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS backups (
+      backup_id TEXT PRIMARY KEY,
+      operation_id TEXT,
+      restore_point_id TEXT,
+      resource_id TEXT,
+      target_path TEXT NOT NULL,
+      backup_dir TEXT NOT NULL,
+      raw_sha256 TEXT,
+      existed INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS restore_points (
+      restore_point_id TEXT PRIMARY KEY,
+      binding_id TEXT,
+      plan_id TEXT,
+      operation_ids_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
   db.prepare(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -592,6 +621,209 @@ export function openStateStore(options = {}) {
           .prepare("SELECT * FROM baselines WHERE device_id = ? AND binding_id = ? AND resource_id = ?")
           .get(targetDeviceId, bindingId, resourceId),
       );
+    },
+    listBaselines(bindingId, deviceId) {
+      if (readOnly) return [];
+      const targetDeviceId = deviceId || this.getDevice().deviceId;
+      if (bindingId) {
+        return db
+          .prepare("SELECT * FROM baselines WHERE device_id = ? AND binding_id = ?")
+          .all(targetDeviceId, bindingId)
+          .map(mapBaselineRow);
+      }
+      return db
+        .prepare("SELECT * FROM baselines WHERE device_id = ?")
+        .all(targetDeviceId)
+        .map(mapBaselineRow);
+    },
+    listStorageBindings() {
+      if (readOnly) return [];
+      return db
+        .prepare("SELECT * FROM storage_bindings ORDER BY updated_at DESC")
+        .all()
+        .map(mapBindingRow);
+    },
+    setBindingStatus(bindingId, status) {
+      assertWritable();
+      db.prepare("UPDATE storage_bindings SET status = ?, updated_at = ? WHERE binding_id = ?").run(
+        status,
+        now(),
+        bindingId,
+      );
+      return this.getStorageBinding(bindingId);
+    },
+    getSyncOperation(operationId) {
+      if (readOnly) return null;
+      return mapOperationRow(
+        db.prepare("SELECT * FROM sync_operations WHERE operation_id = ?").get(operationId),
+      );
+    },
+    listSyncOperations(bindingId = null) {
+      if (readOnly) return [];
+      if (bindingId) {
+        return db
+          .prepare("SELECT * FROM sync_operations WHERE binding_id = ? ORDER BY created_at DESC")
+          .all(bindingId)
+          .map(mapOperationRow);
+      }
+      return db
+        .prepare("SELECT * FROM sync_operations ORDER BY created_at DESC")
+        .all()
+        .map(mapOperationRow);
+    },
+    listIncompleteOperations(bindingId = null) {
+      if (readOnly) return [];
+      const sql = bindingId
+        ? "SELECT * FROM sync_operations WHERE binding_id = ? AND status NOT IN ('completed', 'failed', 'rolled-back', 'paused', 'recovery-required', 'conflicted') ORDER BY created_at ASC"
+        : "SELECT * FROM sync_operations WHERE status NOT IN ('completed', 'failed', 'rolled-back', 'paused', 'recovery-required', 'conflicted') ORDER BY created_at ASC";
+      const rows = bindingId ? db.prepare(sql).all(bindingId) : db.prepare(sql).all();
+      return rows.map(mapOperationRow);
+    },
+    updateSyncOperation(operationId, patch = {}) {
+      assertWritable();
+      const existing = this.getSyncOperation(operationId);
+      if (!existing) throw new Error(`Unknown sync operation: ${operationId}`);
+      db.prepare(
+        `UPDATE sync_operations SET
+          status = ?, result_digest = ?, backup_ref = ?, retry_count = ?, error_message = ?, updated_at = ?
+         WHERE operation_id = ?`,
+      ).run(
+        patch.status ?? existing.status,
+        patch.resultDigest !== undefined ? patch.resultDigest : existing.resultDigest,
+        patch.backupRef !== undefined ? patch.backupRef : existing.backupRef,
+        patch.retryCount !== undefined ? patch.retryCount : existing.retryCount,
+        patch.errorMessage !== undefined ? patch.errorMessage : existing.errorMessage,
+        now(),
+        operationId,
+      );
+      return this.getSyncOperation(operationId);
+    },
+    completeOperationWithBaseline({ operationId, baseline, resultDigest, transportRevision }) {
+      assertWritable();
+      const ts = now();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (baseline) {
+          this.upsertBaseline(baseline);
+        }
+        if (transportRevision && baseline?.bindingId) {
+          db.prepare("UPDATE storage_bindings SET transport_revision = ?, updated_at = ? WHERE binding_id = ?").run(
+            transportRevision,
+            ts,
+            baseline.bindingId,
+          );
+        }
+        db.prepare(
+          "UPDATE sync_operations SET status = 'completed', result_digest = ?, error_message = NULL, updated_at = ? WHERE operation_id = ?",
+        ).run(resultDigest ?? null, ts, operationId);
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+      return this.getSyncOperation(operationId);
+    },
+    setResourceOverride({ resourceId, mode = "local-override", reason = "", operationId = null }) {
+      assertWritable();
+      db.prepare(
+        `INSERT INTO resource_overrides(resource_id, mode, reason, operation_id, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(resource_id) DO UPDATE SET
+           mode = excluded.mode, reason = excluded.reason, operation_id = excluded.operation_id, updated_at = excluded.updated_at`,
+      ).run(resourceId, mode, reason, operationId, now());
+    },
+    clearResourceOverride(resourceId) {
+      assertWritable();
+      db.prepare("DELETE FROM resource_overrides WHERE resource_id = ?").run(resourceId);
+    },
+    listResourceOverrides() {
+      if (readOnly) return [];
+      return db.prepare("SELECT * FROM resource_overrides").all().map((row) => ({
+        resourceId: row.resource_id,
+        mode: row.mode,
+        reason: row.reason,
+        operationId: row.operation_id,
+        updatedAt: row.updated_at,
+      }));
+    },
+    recordBackup(backup) {
+      assertWritable();
+      const id = backup.backupId || `bak-${randomUUID()}`;
+      db.prepare(
+        `INSERT INTO backups(backup_id, operation_id, restore_point_id, resource_id, target_path, backup_dir, raw_sha256, existed, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        backup.operationId || null,
+        backup.restorePointId || null,
+        backup.resourceId || null,
+        backup.targetPath,
+        backup.backupDir,
+        backup.rawSha256 || null,
+        backup.existed ? 1 : 0,
+        now(),
+      );
+      return { ...backup, backupId: id };
+    },
+    listBackups(filter = {}) {
+      if (readOnly) return [];
+      const rows = db.prepare("SELECT * FROM backups ORDER BY created_at DESC").all().map((row) => ({
+        backupId: row.backup_id,
+        operationId: row.operation_id,
+        restorePointId: row.restore_point_id,
+        resourceId: row.resource_id,
+        targetPath: row.target_path,
+        backupDir: row.backup_dir,
+        rawSha256: row.raw_sha256,
+        existed: Boolean(row.existed),
+        createdAt: row.created_at,
+      }));
+      return rows.filter((b) =>
+        (!filter.operationId || b.operationId === filter.operationId) &&
+        (!filter.restorePointId || b.restorePointId === filter.restorePointId) &&
+        (!filter.targetPath || b.targetPath === filter.targetPath),
+      );
+    },
+    recordRestorePoint(rp) {
+      assertWritable();
+      const id = rp.restorePointId || `rp-${randomUUID()}`;
+      db.prepare(
+        `INSERT INTO restore_points(restore_point_id, binding_id, plan_id, operation_ids_json, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(id, rp.bindingId || null, rp.planId || null, JSON.stringify(rp.operationIds || []), rp.status || "active", now());
+      return this.getRestorePoint(id);
+    },
+    getRestorePoint(restorePointId) {
+      if (readOnly) return null;
+      const row = db.prepare("SELECT * FROM restore_points WHERE restore_point_id = ?").get(restorePointId);
+      if (!row) return null;
+      return {
+        restorePointId: row.restore_point_id,
+        bindingId: row.binding_id,
+        planId: row.plan_id,
+        operationIds: JSON.parse(row.operation_ids_json || "[]"),
+        status: row.status,
+        createdAt: row.created_at,
+      };
+    },
+    updateRestorePointStatus(restorePointId, status) {
+      assertWritable();
+      db.prepare("UPDATE restore_points SET status = ? WHERE restore_point_id = ?").run(status, restorePointId);
+      return this.getRestorePoint(restorePointId);
+    },
+    listRestorePoints(bindingId = null) {
+      if (readOnly) return [];
+      const rows = bindingId
+        ? db.prepare("SELECT * FROM restore_points WHERE binding_id = ? ORDER BY created_at DESC").all(bindingId)
+        : db.prepare("SELECT * FROM restore_points ORDER BY created_at DESC").all();
+      return rows.map((row) => ({
+        restorePointId: row.restore_point_id,
+        bindingId: row.binding_id,
+        planId: row.plan_id,
+        operationIds: JSON.parse(row.operation_ids_json || "[]"),
+        status: row.status,
+        createdAt: row.created_at,
+      }));
     },
     saveApproval(approval) {
       assertWritable();
