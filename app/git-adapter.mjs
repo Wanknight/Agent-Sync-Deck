@@ -28,19 +28,22 @@ function objectPathForRef(repoDir, ref) {
   return join(repoDir, "objects", "sha256", hex);
 }
 
-export async function runGit(args, { cwd, env } = {}) {
+export async function runGit(args, { cwd, env, raw = false, keepAutocrlf = false } = {}) {
+  const safeConfig = keepAutocrlf
+    ? ["-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "protocol.file.allow=always"]
+    : GIT_SAFE_CONFIG;
   try {
-    const { stdout, stderr } = await execFileAsync("git", [...GIT_SAFE_CONFIG, ...args], {
+    const { stdout, stderr } = await execFileAsync("git", [...safeConfig, ...args], {
       cwd,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...(env || {}) },
       windowsHide: true,
       timeout: 30_000,
     });
-    return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
+    return { ok: true, stdout: raw ? stdout : stdout.trim(), stderr: stderr.trim() };
   } catch (error) {
     return {
       ok: false,
-      stdout: String(error.stdout || "").trim(),
+      stdout: raw ? String(error.stdout || "") : String(error.stdout || "").trim(),
       stderr: String(error.stderr || error.message || "").trim(),
       code: error.code,
     };

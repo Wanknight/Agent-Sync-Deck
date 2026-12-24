@@ -14,11 +14,12 @@ function readAppFile(fileName) {
 test("dashboard shell opens directly on Sync Center without legacy P0 philosophical jargon", () => {
   const html = readAppFile("index.html");
 
+  assert.match(html, /项目续接/);
   assert.match(html, /同步中心/);
   assert.match(html, /资源与快照/);
   assert.match(html, /备份与还原/);
   assert.match(html, /环境检测/);
-  assert.match(html, /健康与续接/);
+  assert.match(html, /btn-cont-save/);
   assert.match(html, /btn-sync-check/);
   assert.match(html, /btn-sync-publish/);
   assert.match(html, /btn-sync-apply/);
@@ -39,10 +40,10 @@ test("frontend source text is clean UTF-8 without garbled characters", () => {
 
 test("dashboard script renders sync center, inventory, safety boundary, and continuity data", async () => {
   const nodes = new Map();
-  const navButtons = ["sync", "profile", "backups", "environment", "health"].map((v) =>
+  const navButtons = ["continuity", "sync", "profile", "backups", "environment"].map((v) =>
     createNode({ dataset: { view: v }, id: `nav-${v}` }),
   );
-  const views = ["sync", "profile", "backups", "environment", "health"].map((v) =>
+  const views = ["continuity", "sync", "profile", "backups", "environment"].map((v) =>
     createNode({ id: v }),
   );
 
@@ -77,7 +78,7 @@ test("dashboard script renders sync center, inventory, safety boundary, and cont
   vm.runInContext(readAppFile("app.js"), context);
   await new Promise((resolve) => setImmediate(resolve));
 
-  assert.equal(byId("#view-title").textContent, "同步中心");
+  assert.equal(byId("#view-title").textContent, "项目续接");
   assert.match(byId("#sync-status-meta").textContent, /demo\.git/);
   assert.match(byId("#inventory-list").innerHTML, /review-skill/);
   assert.match(byId("#continuity-list").innerHTML, /Continue Agent-Deck/);

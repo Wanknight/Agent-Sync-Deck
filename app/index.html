@@ -18,25 +18,25 @@
         </div>
 
         <nav class="nav-list" aria-label="主导航">
-          <button class="nav-item active" data-view="sync" title="同步中心">
+          <button class="nav-item active" data-view="continuity" title="项目续接">
             <span class="nav-icon">01</span>
+            <span>项目续接</span>
+          </button>
+          <button class="nav-item" data-view="sync" title="同步中心">
+            <span class="nav-icon">02</span>
             <span>同步中心</span>
           </button>
           <button class="nav-item" data-view="profile" title="资源与快照">
-            <span class="nav-icon">02</span>
+            <span class="nav-icon">03</span>
             <span>资源与快照</span>
           </button>
           <button class="nav-item" data-view="backups" title="备份与还原">
-            <span class="nav-icon">03</span>
+            <span class="nav-icon">04</span>
             <span>备份与还原</span>
           </button>
           <button class="nav-item" data-view="environment" title="环境检测">
-            <span class="nav-icon">04</span>
-            <span>环境检测</span>
-          </button>
-          <button class="nav-item" data-view="health" title="健康与续接">
             <span class="nav-icon">05</span>
-            <span>健康与续接</span>
+            <span>环境检测</span>
           </button>
         </nav>
 
@@ -50,18 +50,86 @@
       <main class="workspace">
         <header class="topbar">
           <div>
-            <h1 id="view-title">同步中心</h1>
-            <p id="view-subtitle">通过私有 Git 仓库在公司和家庭电脑之间安全同步 Skills 与全局规则。</p>
+            <h1 id="view-title">项目续接</h1>
+            <p id="view-subtitle">保存当前项目的任务进度检查点与未提交工作快照，换电脑或换 Agent 后安全恢复继续干活。</p>
           </div>
           <div class="topbar-actions">
             <span class="platform-pill" id="platform-pill">正在检测系统</span>
             <button class="icon-button" data-refresh-readiness title="刷新状态" aria-label="刷新状态">↻</button>
-            <button class="primary-button" id="topbar-sync-check" type="button">立即检查</button>
+            <button class="primary-button" id="topbar-sync-check" type="button">拉取远端续接包</button>
           </div>
         </header>
 
-        <!-- 01: 同步中心（默认首页） -->
-        <section class="view active" id="sync">
+        <!-- 01: 项目续接（0.5 工作快照 + 0.8 任务检查点，默认首页） -->
+        <section class="view active" id="continuity">
+          <div class="panel sync-hero-panel">
+            <div class="panel-header">
+              <div>
+                <h2>保存项目续接包（任务进度 + 工作快照）</h2>
+                <p>从本地工作区选择项目，保存目标/进度/决策/下一步及未提交 diff；不会产生项目 Git 提交，自动拦截密钥与 .env。</p>
+              </div>
+              <button class="secondary-button" id="btn-cont-pull" type="button">拉取远端续接包</button>
+            </div>
+
+            <div class="sync-connect-row">
+              <select id="cont-project-select" class="compact-select sync-repo-input">
+                <option value="">正在扫描工作区 Git 项目…</option>
+              </select>
+              <button class="secondary-button" id="btn-cont-refresh-projects" type="button">重新扫描项目</button>
+            </div>
+
+            <div class="cont-form-grid">
+              <input id="cont-title" class="compact-input" type="text" placeholder="任务标题（例如：重构登录会话验证）" />
+              <input id="cont-goal" class="compact-input" type="text" placeholder="任务目标" />
+              <input id="cont-progress" class="compact-input" type="text" placeholder="当前进度（做到哪一步了）" />
+              <input id="cont-next" class="compact-input" type="text" placeholder="下一步行动（回家打开直接做什么）" />
+              <textarea id="cont-decisions" class="compact-textarea" rows="2" placeholder="关键决策与理由（每行一条）"></textarea>
+              <textarea id="cont-blockers" class="compact-textarea" rows="2" placeholder="当前阻塞项（每行一条，可选）"></textarea>
+            </div>
+
+            <div class="sync-action-row">
+              <label class="inline-label"><input type="checkbox" id="cont-include-ws" checked /> 同时打包未提交工作快照（staged/unstaged + 文本新文件）</label>
+              <label class="inline-label"><input type="checkbox" id="cont-publish-remote" checked /> 同时推送到已连接的私有同步仓库</label>
+            </div>
+
+            <div class="sync-action-row">
+              <button class="primary-button" id="btn-cont-save" type="button">一键保存并生成续接包</button>
+              <button class="secondary-button" data-target-view="sync" type="button">去配置同步仓库</button>
+            </div>
+
+            <div class="sync-feedback" id="cont-feedback" role="status" aria-live="polite">
+              提示：选择项目后填写当前任务进度即可保存；工作快照不会提交到项目 Git 历史。
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header compact">
+              <div>
+                <h2>已保存的续接包（本机 + 远端）</h2>
+                <p>支持一键复制跨 Agent 续接提示词（Codex / Claude Code / Gemini），以及安全预检后恢复工作快照。</p>
+              </div>
+              <span class="status ok" id="cont-count-badge">0 个续接包</span>
+            </div>
+            <div class="restore-plan-board" id="cont-bundle-list">
+              <div class="empty-state">暂无续接包。在上方保存一个或点击「拉取远端续接包」。</div>
+            </div>
+          </div>
+
+          <div class="panel a1-panel">
+            <div class="panel-header compact">
+              <div>
+                <h2>工作区还原点</h2>
+                <p>每次恢复工作快照前会自动备份目标仓库当前未提交改动，随时可一键还原。</p>
+              </div>
+            </div>
+            <div class="restore-plan-board" id="cont-restore-points">
+              <div class="empty-state">暂无工作区还原点。</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 02: 同步中心（Skills + 全局规则） -->
+        <section class="view" id="sync">
           <div class="panel sync-hero-panel">
             <div class="panel-header">
               <div>

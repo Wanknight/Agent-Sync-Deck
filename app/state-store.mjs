@@ -4,7 +4,7 @@ import { homedir, platform } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 export function resolveDefaultAppDataDir(overrides = {}) {
   const os = overrides.platform || platform();
@@ -202,6 +202,54 @@ function applySchemaV1(db) {
   `);
   db.prepare(
     "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  ).run("1");
+}
+
+function applySchemaV2(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS project_mappings (
+      project_key TEXT PRIMARY KEY,
+      project_name TEXT NOT NULL,
+      repo_url TEXT,
+      local_path TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS task_checkpoints (
+      checkpoint_id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL,
+      project_key TEXT NOT NULL,
+      project_name TEXT NOT NULL,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL,
+      goal TEXT,
+      progress TEXT,
+      decisions_json TEXT NOT NULL,
+      blockers_json TEXT NOT NULL,
+      next_action TEXT,
+      files_touched_json TEXT NOT NULL,
+      git_branch TEXT,
+      git_head TEXT,
+      workspace_snapshot_id TEXT,
+      source_device_id TEXT,
+      parent_checkpoint_id TEXT,
+      content_digest TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS workspace_restore_points (
+      restore_point_id TEXT PRIMARY KEY,
+      project_key TEXT NOT NULL,
+      local_path TEXT NOT NULL,
+      backup_dir TEXT NOT NULL,
+      snapshot_id TEXT,
+      base_commit TEXT,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+  db.prepare(
+    "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
   ).run(String(CURRENT_SCHEMA_VERSION));
 }
 
@@ -336,7 +384,12 @@ export function openStateStore(options = {}) {
         db = new DatabaseSync(dbPath);
       }
       db.exec("BEGIN IMMEDIATE");
-      applySchemaV1(db);
+      if (schemaVersion === null || schemaVersion < 1) {
+        applySchemaV1(db);
+      }
+      if (schemaVersion === null || schemaVersion < 2) {
+        applySchemaV2(db);
+      }
       db.exec("COMMIT");
       schemaVersion = CURRENT_SCHEMA_VERSION;
     } catch (migrationError) {
@@ -918,6 +971,167 @@ export function openStateStore(options = {}) {
         rootPath: row.root_path,
         createdAt: row.created_at,
       };
+    },
+    upsertProjectMapping({ projectKey, projectName, repoUrl = null, localPath }) {
+      assertWritable();
+      db.prepare(
+        `INSERT INTO project_mappings(project_key, project_name, repo_url, local_path, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(project_key) DO UPDATE SET
+           project_name = excluded.project_name,
+           repo_url = excluded.repo_url,
+           local_path = excluded.local_path,
+           updated_at = excluded.updated_at`,
+      ).run(projectKey, projectName, repoUrl, localPath, now());
+      return this.getProjectMapping(projectKey);
+    },
+    getProjectMapping(projectKey) {
+      if (readOnly) return null;
+      const row = db.prepare("SELECT * FROM project_mappings WHERE project_key = ?").get(projectKey);
+      if (!row) return null;
+      return {
+        projectKey: row.project_key,
+        projectName: row.project_name,
+        repoUrl: row.repo_url,
+        localPath: row.local_path,
+        updatedAt: row.updated_at,
+      };
+    },
+    listProjectMappings() {
+      if (readOnly) return [];
+      return db.prepare("SELECT * FROM project_mappings ORDER BY project_name").all().map((row) => ({
+        projectKey: row.project_key,
+        projectName: row.project_name,
+        repoUrl: row.repo_url,
+        localPath: row.local_path,
+        updatedAt: row.updated_at,
+      }));
+    },
+    saveTaskCheckpoint(cp) {
+      assertWritable();
+      db.prepare(
+        `INSERT INTO task_checkpoints(
+          checkpoint_id, task_id, project_key, project_name, title, status,
+          goal, progress, decisions_json, blockers_json, next_action,
+          files_touched_json, git_branch, git_head, workspace_snapshot_id,
+          source_device_id, parent_checkpoint_id, content_digest, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(checkpoint_id) DO UPDATE SET
+          title = excluded.title,
+          status = excluded.status,
+          goal = excluded.goal,
+          progress = excluded.progress,
+          decisions_json = excluded.decisions_json,
+          blockers_json = excluded.blockers_json,
+          next_action = excluded.next_action,
+          files_touched_json = excluded.files_touched_json,
+          git_branch = excluded.git_branch,
+          git_head = excluded.git_head,
+          workspace_snapshot_id = excluded.workspace_snapshot_id,
+          content_digest = excluded.content_digest,
+          updated_at = excluded.updated_at`,
+      ).run(
+        cp.checkpointId,
+        cp.taskId,
+        cp.projectKey,
+        cp.projectName,
+        cp.title,
+        cp.status || "in_progress",
+        cp.goal || "",
+        cp.progress || "",
+        JSON.stringify(cp.decisions || []),
+        JSON.stringify(cp.blockers || []),
+        cp.nextAction || "",
+        JSON.stringify(cp.filesTouched || []),
+        cp.gitBranch || null,
+        cp.gitHead || null,
+        cp.workspaceSnapshotId || null,
+        cp.sourceDeviceId || null,
+        cp.parentCheckpointId || null,
+        cp.contentDigest || null,
+        cp.updatedAt || now(),
+      );
+      return cp;
+    },
+    listTaskCheckpoints(projectKey = null) {
+      if (readOnly) return [];
+      const rows = projectKey
+        ? db.prepare("SELECT * FROM task_checkpoints WHERE project_key = ? ORDER BY updated_at DESC").all(projectKey)
+        : db.prepare("SELECT * FROM task_checkpoints ORDER BY updated_at DESC").all();
+      return rows.map((row) => ({
+        checkpointId: row.checkpoint_id,
+        taskId: row.task_id,
+        projectKey: row.project_key,
+        projectName: row.project_name,
+        title: row.title,
+        status: row.status,
+        goal: row.goal,
+        progress: row.progress,
+        decisions: JSON.parse(row.decisions_json || "[]"),
+        blockers: JSON.parse(row.blockers_json || "[]"),
+        nextAction: row.next_action,
+        filesTouched: JSON.parse(row.files_touched_json || "[]"),
+        gitBranch: row.git_branch,
+        gitHead: row.git_head,
+        workspaceSnapshotId: row.workspace_snapshot_id,
+        sourceDeviceId: row.source_device_id,
+        parentCheckpointId: row.parent_checkpoint_id,
+        contentDigest: row.content_digest,
+        updatedAt: row.updated_at,
+      }));
+    },
+    recordWorkspaceRestorePoint(rp) {
+      assertWritable();
+      db.prepare(
+        `INSERT INTO workspace_restore_points(restore_point_id, project_key, local_path, backup_dir, snapshot_id, base_commit, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        rp.restorePointId,
+        rp.projectKey,
+        rp.localPath,
+        rp.backupDir,
+        rp.snapshotId || null,
+        rp.baseCommit || null,
+        rp.status || "active",
+        now(),
+      );
+      return this.getWorkspaceRestorePoint(rp.restorePointId);
+    },
+    getWorkspaceRestorePoint(restorePointId) {
+      if (readOnly) return null;
+      const row = db.prepare("SELECT * FROM workspace_restore_points WHERE restore_point_id = ?").get(restorePointId);
+      if (!row) return null;
+      return {
+        restorePointId: row.restore_point_id,
+        projectKey: row.project_key,
+        localPath: row.local_path,
+        backupDir: row.backup_dir,
+        snapshotId: row.snapshot_id,
+        baseCommit: row.base_commit,
+        status: row.status,
+        createdAt: row.created_at,
+      };
+    },
+    listWorkspaceRestorePoints(projectKey = null) {
+      if (readOnly) return [];
+      const rows = projectKey
+        ? db.prepare("SELECT * FROM workspace_restore_points WHERE project_key = ? ORDER BY created_at DESC").all(projectKey)
+        : db.prepare("SELECT * FROM workspace_restore_points ORDER BY created_at DESC").all();
+      return rows.map((row) => ({
+        restorePointId: row.restore_point_id,
+        projectKey: row.project_key,
+        localPath: row.local_path,
+        backupDir: row.backup_dir,
+        snapshotId: row.snapshot_id,
+        baseCommit: row.base_commit,
+        status: row.status,
+        createdAt: row.created_at,
+      }));
+    },
+    updateWorkspaceRestorePointStatus(restorePointId, status) {
+      assertWritable();
+      db.prepare("UPDATE workspace_restore_points SET status = ? WHERE restore_point_id = ?").run(status, restorePointId);
+      return this.getWorkspaceRestorePoint(restorePointId);
     },
     appendLog({ operationId = null, level = "info", code, message }) {
       assertWritable();

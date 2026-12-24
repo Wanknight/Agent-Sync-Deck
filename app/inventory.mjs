@@ -304,6 +304,8 @@ export function scanUnifiedInventory(overrides = {}) {
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
+      // Skip internal built-in system directories (e.g. ~/.codex/skills/.system)
+      if (entry.name.startsWith(".")) continue;
       const skillDir = join(root, entry.name);
       const scanned = readSkillDirectory(skillDir);
       // Skip unrelated empty subdirectories without SKILL.md unless already tracked

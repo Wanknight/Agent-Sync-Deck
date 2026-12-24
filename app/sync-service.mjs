@@ -321,15 +321,43 @@ export function createSyncService({
       transportRevision: pub.transportRevision || binding.transportRevision,
     });
     for (const res of updatedResources) {
-      stateStore.upsertBaseline({
-        bindingId: binding.bindingId,
+      const op = stateStore.createSyncOperation({
+        idempotencyKey: `pub:${planId}:${res.resourceId}:${res.sharedDigest}`,
         resourceId: res.resourceId,
-        snapshotId: pub.manifest.snapshotId,
-        baseDigest: res.sharedDigest,
-        baseObjectRef: res.contentRef,
-        localProjectionDigest: res.sharedDigest,
+        bindingId: binding.bindingId,
+        action: "publish-update",
+        expectedVersion: expectedParentResourceDigests[res.resourceId] || "missing",
+        inputDigest: res.sharedDigest,
+        resultDigest: res.sharedDigest,
+        status: "published-remote",
+      });
+      stateStore.completeOperationWithBaseline({
+        operationId: op.operationId,
+        resultDigest: res.sharedDigest,
+        transportRevision: pub.transportRevision || binding.transportRevision,
+        baseline: {
+          bindingId: binding.bindingId,
+          resourceId: res.resourceId,
+          snapshotId: pub.manifest.snapshotId,
+          baseDigest: res.sharedDigest,
+          baseObjectRef: res.contentRef,
+          localProjectionDigest: res.sharedDigest,
+        },
       });
       stateStore.upsertResource(res);
+    }
+    for (const tomb of addedTombstones) {
+      const op = stateStore.createSyncOperation({
+        idempotencyKey: `pub-del:${planId}:${tomb.resourceId}:${tomb.lastDigest || "del"}`,
+        resourceId: tomb.resourceId,
+        bindingId: binding.bindingId,
+        action: "publish-delete",
+        expectedVersion: tomb.lastDigest || null,
+        inputDigest: tomb.lastDigest || null,
+        resultDigest: null,
+        status: "completed",
+      });
+      void op;
     }
 
     plans.delete(planId);

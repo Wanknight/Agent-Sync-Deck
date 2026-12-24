@@ -28,6 +28,18 @@ import { getReadiness } from "./readiness.mjs";
 import { exportSnapshot, importSnapshot, previewSnapshot } from "./snapshot.mjs";
 import { openStateStore, resolveDefaultAppDataDir } from "./state-store.mjs";
 import { createSyncService } from "./sync-service.mjs";
+import {
+  applyWorkspaceRestore,
+  captureWorkspaceSnapshot,
+  createCheckpointPayload,
+  discoverWorkspaceProjects,
+  generateContinuationPrompt,
+  inspectGitProject,
+  listRemoteContinuityBundles,
+  previewWorkspaceRestore,
+  publishContinuityBundle,
+  rollbackWorkspaceRestore,
+} from "./continuity.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT || 4173);
@@ -205,8 +217,11 @@ function createRuntimeContext(options = {}) {
     platform: options.platform,
     gitRunner: options.gitRunner,
   });
+  const defaultWorkspaceRoots = options.workspaceRoots || (existsSync("F:\\work\\AI\\workspace") ? ["F:\\work\\AI\\workspace"] : []);
   const previews = new Map();
   let lastManifest = null;
+  let cachedRemoteWorkspaces = {};
+  let cachedRemoteCheckpoints = [];
   return {
     appDataDir,
     snapshotsRoot,
@@ -214,7 +229,20 @@ function createRuntimeContext(options = {}) {
     syncService,
     allowedImportRoots,
     sessionToken,
+    defaultWorkspaceRoots,
     previews,
+    get cachedRemoteWorkspaces() {
+      return cachedRemoteWorkspaces;
+    },
+    set cachedRemoteWorkspaces(value) {
+      cachedRemoteWorkspaces = value;
+    },
+    get cachedRemoteCheckpoints() {
+      return cachedRemoteCheckpoints;
+    },
+    set cachedRemoteCheckpoints(value) {
+      cachedRemoteCheckpoints = value;
+    },
     get lastManifest() {
       return lastManifest;
     },
@@ -575,6 +603,185 @@ export async function handleApi(route, services = {}) {
         ...comparison,
       },
     };
+  }
+
+  // --- C1: Project Continuity (0.5 Workspace Snapshot + 0.8 Task Checkpoint) ---
+  if (pathname.startsWith("/api/continuity/")) {
+    if (!context) {
+      return apiError(503, "state_store_unavailable", "Local state store is not initialized.");
+    }
+    const backupRoot = join(context.appDataDir, "backups");
+    const getBinding = () => context.stateStore.listStorageBindings().find((b) => b.status === "active") || context.stateStore.listStorageBindings()[0] || null;
+    const syncWorkDirFor = (binding) => join(context.appDataDir, "sync-repos", binding.bindingId);
+
+    if (pathname === "/api/continuity/projects" && method === "GET") {
+      const rootParam = parsedRoute.searchParams.get("root");
+      const roots = rootParam ? [rootParam] : context.defaultWorkspaceRoots;
+      const projects = await discoverWorkspaceProjects(roots);
+      for (const proj of projects) {
+        context.stateStore.upsertProjectMapping({
+          projectKey: proj.projectKey,
+          projectName: proj.projectName,
+          repoUrl: proj.repoUrl,
+          localPath: proj.localPath,
+        });
+      }
+      return { statusCode: 200, body: { roots, projects } };
+    }
+
+    if (pathname === "/api/continuity/bundles" && method === "GET") {
+      const binding = getBinding();
+      const shouldPull = parsedRoute.searchParams.get("pull") === "1";
+      let remoteError = null;
+      if (binding && shouldPull) {
+        try {
+          const pulled = await listRemoteContinuityBundles({
+            syncWorkDir: syncWorkDirFor(binding),
+            remoteUrl: binding.destination,
+            branch: binding.branch || "main",
+          });
+          context.cachedRemoteCheckpoints = pulled.checkpoints || [];
+          context.cachedRemoteWorkspaces = pulled.workspaces || {};
+        } catch (err) {
+          remoteError = err.message;
+        }
+      }
+      const localCheckpoints = context.stateStore.listTaskCheckpoints();
+      const byId = new Map();
+      for (const cp of [...localCheckpoints, ...(context.cachedRemoteCheckpoints || [])]) {
+        if (!byId.has(cp.checkpointId)) byId.set(cp.checkpointId, cp);
+      }
+      const merged = [...byId.values()].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      const mappings = context.stateStore.listProjectMappings();
+      const mappingByKey = Object.fromEntries(mappings.map((m) => [m.projectKey, m.localPath]));
+      return {
+        statusCode: 200,
+        body: {
+          hasRemoteBinding: Boolean(binding),
+          remoteError,
+          checkpoints: merged.map((cp) => ({
+            ...cp,
+            localPath: mappingByKey[cp.projectKey] || null,
+            hasSnapshot: Boolean(cp.workspaceSnapshotId && context.cachedRemoteWorkspaces[cp.workspaceSnapshotId]),
+            prompt: generateContinuationPrompt(cp, { localPath: mappingByKey[cp.projectKey] || null }),
+          })),
+          workspaceRestorePoints: context.stateStore.listWorkspaceRestorePoints(),
+          projectMappings: mappings,
+        },
+      };
+    }
+
+    if (pathname === "/api/continuity/save" && method === "POST") {
+      const repoPath = String(body.repoPath || "").trim();
+      if (!repoPath) return apiError(400, "missing_repo_path", "请选择一个项目仓库。");
+      const project = await inspectGitProject(repoPath);
+      if (!project) return apiError(400, "not_git_repo", "所选目录不是 Git 仓库。");
+
+      let snapshot = null;
+      if (body.includeWorkspaceSnapshot !== false) {
+        const snapRes = await captureWorkspaceSnapshot({
+          repoPath: project.localPath,
+          includeUntracked: body.includeUntracked !== false,
+        });
+        if (!snapRes.ok) {
+          return { statusCode: 409, body: snapRes };
+        }
+        snapshot = snapRes.snapshot;
+      }
+
+      const device = context.stateStore.getDevice();
+      const cpRes = createCheckpointPayload({
+        project,
+        taskId: body.taskId || null,
+        title: body.title,
+        status: body.status || "in_progress",
+        goal: body.goal,
+        progress: body.progress,
+        decisions: body.decisions,
+        blockers: body.blockers,
+        nextAction: body.nextAction,
+        workspaceSnapshotId: snapshot?.snapshotId || null,
+        sourceDeviceId: device?.deviceId || null,
+      });
+      if (!cpRes.ok) return { statusCode: 409, body: cpRes };
+
+      context.stateStore.upsertProjectMapping({
+        projectKey: project.projectKey,
+        projectName: project.projectName,
+        repoUrl: project.repoUrl,
+        localPath: project.localPath,
+      });
+      context.stateStore.saveTaskCheckpoint(cpRes.checkpoint);
+      if (snapshot) {
+        context.cachedRemoteWorkspaces[snapshot.snapshotId] = snapshot;
+      }
+
+      let publishResult = null;
+      if (body.publishToRemote) {
+        const binding = getBinding();
+        if (!binding) {
+          return { statusCode: 400, body: { ok: false, error: "no_binding", message: "请先在「同步中心」连接私有 Git 同步仓库。" } };
+        }
+        publishResult = await publishContinuityBundle({
+          syncWorkDir: syncWorkDirFor(binding),
+          remoteUrl: binding.destination,
+          branch: binding.branch || "main",
+          checkpoint: cpRes.checkpoint,
+          snapshot,
+        });
+        if (!publishResult.ok) {
+          return { statusCode: 409, body: { ok: false, error: "publish_failed", message: publishResult.error || "推送失败", publishResult } };
+        }
+      }
+
+      return {
+        statusCode: 200,
+        body: {
+          ok: true,
+          checkpoint: cpRes.checkpoint,
+          snapshotSummary: snapshot
+            ? {
+                snapshotId: snapshot.snapshotId,
+                stagedCount: snapshot.stagedCount,
+                unstagedCount: snapshot.unstagedCount,
+                untrackedCount: snapshot.untrackedCount,
+                skippedCount: snapshot.untrackedSkipped.length,
+                totalBytes: snapshot.totalBytes,
+              }
+            : null,
+          publishResult,
+          prompt: generateContinuationPrompt(cpRes.checkpoint, { localPath: project.localPath }),
+        },
+      };
+    }
+
+    if (pathname === "/api/continuity/preview-restore" && method === "POST") {
+      const snapshot = context.cachedRemoteWorkspaces[body.snapshotId];
+      if (!snapshot) return apiError(404, "snapshot_not_found", "未找到对应工作空间快照，请先点击「拉取远端续接包」。");
+      const preview = await previewWorkspaceRestore({ repoPath: body.targetRepoPath, snapshot });
+      return { statusCode: 200, body: preview };
+    }
+
+    if (pathname === "/api/continuity/restore" && method === "POST") {
+      const snapshot = context.cachedRemoteWorkspaces[body.snapshotId];
+      if (!snapshot) return apiError(404, "snapshot_not_found", "未找到对应工作空间快照，请先点击「拉取远端续接包」。");
+      const res = await applyWorkspaceRestore({
+        stateStore: context.stateStore,
+        backupRoot,
+        repoPath: body.targetRepoPath,
+        snapshot,
+        allowBaseMismatch: Boolean(body.allowBaseMismatch),
+      });
+      return { statusCode: res.ok ? 200 : 409, body: res };
+    }
+
+    if (pathname === "/api/continuity/rollback" && method === "POST") {
+      const res = await rollbackWorkspaceRestore({
+        stateStore: context.stateStore,
+        restorePointId: body.restorePointId,
+      });
+      return { statusCode: res.ok ? 200 : 409, body: res };
+    }
   }
 
   // --- A2 Sync Center routes ---

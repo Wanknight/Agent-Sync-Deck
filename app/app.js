@@ -1,4 +1,8 @@
 const views = {
+  continuity: {
+    title: "项目续接",
+    subtitle: "保存当前项目的任务进度检查点与未提交工作快照，换电脑或换 Agent 后安全恢复继续干活。",
+  },
   sync: {
     title: "同步中心",
     subtitle: "通过私有 Git 仓库在公司和家庭电脑之间安全同步 Skills 与全局规则。",
@@ -31,6 +35,10 @@ let latestPreview = null;
 let latestSnapshotResult = null;
 let syncStatus = null;
 let latestSyncPlan = null;
+let contProjects = [];
+let contBundles = { checkpoints: [], workspaceRestorePoints: [] };
+let contFeedbackText = "提示：选择项目后填写当前任务进度即可保存；工作快照不会提交到项目 Git 历史。";
+let contFeedbackTone = "info";
 let syncFeedbackText = "提示：首次使用请先连接一个空的私有测试 Git 仓库，然后在「资源与快照」里把需要同步的 Skill 或规则标记为「允许共享」。";
 let syncFeedbackTone = "info";
 const selectedPubIds = new Set();
@@ -156,6 +164,94 @@ function renderPlatformPill() {
   setText("#platform-pill", readiness?.platform ? `${readiness.platform.os} / ${readiness.platform.arch}` : "正在检测系统");
 }
 
+function localizeReason(text) {
+  const s = String(text || "");
+  if (s.includes("unclassified or scoped to local-only")) return "默认仅本机，点击右侧「允许共享」后才可同步";
+  if (s.includes("File contains binary NUL bytes")) return `包含二进制文件被拦截：${s.split(":")[0]}`;
+  if (s.includes("login state is machine-bound")) return "登录态仅限本机使用，严禁同步";
+  if (s.includes("cache data is excluded")) return "缓存与本地数据库已排除";
+  if (s.includes("raw session history is excluded")) return "原始会话历史已排除";
+  return s;
+}
+
+function setContFeedback(message, tone = "info") {
+  contFeedbackText = message;
+  contFeedbackTone = tone;
+  const el = document.querySelector("#cont-feedback");
+  if (!el) return;
+  el.textContent = message;
+  el.className = `sync-feedback ${tone}`;
+}
+
+function renderContinuityWorkspace() {
+  const sel = document.querySelector("#cont-project-select");
+  if (sel && document.activeElement !== sel) {
+    const prev = sel.value;
+    sel.innerHTML = contProjects.length
+      ? contProjects
+          .map(
+            (p) =>
+              `<option value="${escapeHtml(p.localPath)}">${escapeHtml(p.projectName)}（分支: ${escapeHtml(p.branch)} · 未提交 ${p.dirtyCount} 项）</option>`,
+          )
+          .join("")
+      : `<option value="">未在默认工作区发现 Git 项目</option>`;
+    if (prev && contProjects.some((p) => p.localPath === prev)) {
+      sel.value = prev;
+    }
+  }
+
+  const fb = document.querySelector("#cont-feedback");
+  if (fb) {
+    fb.textContent = contFeedbackText;
+    fb.className = `sync-feedback ${contFeedbackTone}`;
+  }
+
+  const cps = contBundles?.checkpoints || [];
+  setStatus("#cont-count-badge", cps.length ? "ok" : "warning", `${cps.length} 个续接包`);
+  const listEl = document.querySelector("#cont-bundle-list");
+  if (listEl) {
+    listEl.innerHTML = cps.length
+      ? cps
+          .map(
+            (cp) => `
+              <div class="restore-row">
+                <div>
+                  <strong>${escapeHtml(cp.projectName)} · ${escapeHtml(cp.title)}</strong>
+                  <span>分支 ${escapeHtml(cp.gitBranch || "-")} / 基准 ${escapeHtml((cp.gitHead || "").slice(0, 8))} / ${escapeHtml(cp.updatedAt ? new Date(cp.updatedAt).toLocaleString() : "")}</span>
+                  <span class="muted">进度：${escapeHtml(cp.progress || "未填写")} ｜ 下一步：${escapeHtml(cp.nextAction || "未填写")}</span>
+                </div>
+                <div class="card-actions">
+                  ${cp.hasSnapshot && cp.localPath ? `<button class="secondary-button" data-cont-restore-snap="${escapeHtml(cp.workspaceSnapshotId)}" data-cont-target="${escapeHtml(cp.localPath)}" type="button">预检并恢复快照</button>` : ""}
+                  <button class="primary-button" data-cont-copy-prompt="${escapeHtml(cp.checkpointId)}" type="button">复制续接提示词</button>
+                </div>
+              </div>
+            `,
+          )
+          .join("")
+      : `<div class="empty-state">暂无续接包。在上方保存一个或点击「拉取远端续接包」。</div>`;
+  }
+
+  const rpEl = document.querySelector("#cont-restore-points");
+  if (rpEl) {
+    const rps = (contBundles?.workspaceRestorePoints || []).filter((r) => r.status === "active");
+    rpEl.innerHTML = rps.length
+      ? rps
+          .map(
+            (rp) => `
+              <div class="restore-row">
+                <div>
+                  <strong>${escapeHtml(rp.restorePointId)}</strong>
+                  <span>目录 ${escapeHtml(rp.localPath)} / 快照 ${escapeHtml(rp.snapshotId || "-")}</span>
+                </div>
+                <button class="secondary-button" data-cont-rollback="${escapeHtml(rp.restorePointId)}" type="button">还原工作区</button>
+              </div>
+            `,
+          )
+          .join("")
+      : `<div class="empty-state">暂无工作区还原点。</div>`;
+  }
+}
+
 function renderSafetyBoundary() {
   const host = document.querySelector("#safety-boundary-list");
   if (!host) return;
@@ -165,7 +261,7 @@ function renderSafetyBoundary() {
   ];
   const dynamicIgnored = (deckProfile?.ignored || []).map((item) => ({
     id: item.id,
-    reason: item.reason,
+    reason: localizeReason(item.reason),
   }));
   host.innerHTML = [...fixedRules, ...dynamicIgnored]
     .map((item) => `<div class="queue-item"><strong>${escapeHtml(item.id)}</strong><span>${escapeHtml(item.reason)}</span></div>`)
@@ -364,7 +460,7 @@ function renderUnifiedInventory() {
                 : item.projectionStatus === "blocked"
                   ? "被阻塞"
                   : "已排除";
-          const reason = (item.excludedReasons || []).join("；") || `${item.fileCount || 0} 个文本文件`;
+          const reason = (item.excludedReasons || []).map(localizeReason).join("；") || `${item.fileCount || 0} 个文本文件`;
           return `
             <div class="restore-row">
               <div>
@@ -497,6 +593,7 @@ function renderContinuity() {
 
 function renderAll() {
   renderPlatformPill();
+  renderContinuityWorkspace();
   renderSyncCenter();
   renderUnifiedInventory();
   renderSafetyBoundary();
@@ -540,8 +637,20 @@ async function refreshReadiness() {
       if (syncRes && syncRes.ok) {
         syncStatus = await syncRes.json();
       }
+      if (contProjects.length === 0) {
+        const projRes = await fetch("/api/continuity/projects", { cache: "no-store" });
+        if (projRes && projRes.ok) {
+          const pd = await projRes.json();
+          if (Array.isArray(pd?.projects)) contProjects = pd.projects;
+        }
+      }
+      const bunRes = await fetch("/api/continuity/bundles", { cache: "no-store" });
+      if (bunRes && bunRes.ok) {
+        const bd = await bunRes.json();
+        if (Array.isArray(bd?.checkpoints)) contBundles = bd;
+      }
     } catch {
-      // Optional in unit tests without live A1/A2 mocks.
+      // Optional in unit tests without live A1/A2/C1 mocks.
     }
   } catch (error) {
     readiness = {
@@ -633,8 +742,125 @@ const bind = (selector, event, handler) => {
 };
 
 bind("#topbar-sync-check", "click", async () => {
-  setView("sync");
-  await runSyncCheck();
+  setView("continuity");
+  await pullContinuityBundles();
+});
+
+async function refreshContinuityProjects() {
+  try {
+    const res = await fetch("/api/continuity/projects", { cache: "no-store" });
+    if (res.ok) {
+      const data = await res.json();
+      contProjects = data.projects || [];
+      setContFeedback(`已扫描到 ${contProjects.length} 个 Git 项目。`, "ok");
+      renderContinuityWorkspace();
+    }
+  } catch (error) {
+    setContFeedback(`扫描项目失败：${error.message}`, "danger");
+  }
+}
+
+async function pullContinuityBundles() {
+  try {
+    setContFeedback("正在从同步仓库拉取远端续接包…", "info");
+    const res = await fetch("/api/continuity/bundles?pull=1", { cache: "no-store" });
+    if (res.ok) {
+      contBundles = await res.json();
+      if (contBundles.remoteError) {
+        setContFeedback(`拉取远端时出错：${contBundles.remoteError}`, "warning");
+      } else {
+        setContFeedback(`已加载 ${(contBundles.checkpoints || []).length} 个续接包。`, "ok");
+      }
+      renderContinuityWorkspace();
+    }
+  } catch (error) {
+    setContFeedback(`拉取失败：${error.message}`, "danger");
+  }
+}
+
+bind("#btn-cont-refresh-projects", "click", refreshContinuityProjects);
+bind("#btn-cont-pull", "click", pullContinuityBundles);
+
+bind("#btn-cont-save", "click", async () => {
+  const repoPath = document.querySelector("#cont-project-select")?.value;
+  if (!repoPath) {
+    setContFeedback("请先选择一个 Git 项目。", "warning");
+    return;
+  }
+  const payload = {
+    repoPath,
+    title: document.querySelector("#cont-title")?.value?.trim() || "",
+    goal: document.querySelector("#cont-goal")?.value?.trim() || "",
+    progress: document.querySelector("#cont-progress")?.value?.trim() || "",
+    nextAction: document.querySelector("#cont-next")?.value?.trim() || "",
+    decisions: document.querySelector("#cont-decisions")?.value || "",
+    blockers: document.querySelector("#cont-blockers")?.value || "",
+    includeWorkspaceSnapshot: Boolean(document.querySelector("#cont-include-ws")?.checked),
+    publishToRemote: Boolean(document.querySelector("#cont-publish-remote")?.checked),
+  };
+  try {
+    setContFeedback("正在脱敏检查、打包进度与工作快照…", "info");
+    const res = await postJson("/api/continuity/save", payload);
+    const snapMsg = res.snapshotSummary
+      ? `（快照 ${res.snapshotSummary.snapshotId}：暂存 ${res.snapshotSummary.stagedCount} / 未暂存 ${res.snapshotSummary.unstagedCount} / 新文件 ${res.snapshotSummary.untrackedCount}）`
+      : "";
+    const pubMsg = res.publishResult?.ok ? "，已推送到私有同步仓库" : "";
+    setContFeedback(`保存成功${snapMsg}${pubMsg}。`, "ok");
+    await refreshReadiness();
+  } catch (error) {
+    setContFeedback(`保存被拦截或失败：${error.message}`, "danger");
+  }
+});
+
+bind("#cont-bundle-list", "click", async (event) => {
+  const copyBtn = event.target?.closest?.("[data-cont-copy-prompt]");
+  if (copyBtn) {
+    const cp = (contBundles.checkpoints || []).find((c) => c.checkpointId === copyBtn.dataset.contCopyPrompt);
+    if (cp?.prompt) {
+      try {
+        await navigator.clipboard.writeText(cp.prompt);
+        setContFeedback("已复制跨 Agent 续接提示词到剪贴板，直接粘贴给 Codex / Claude Code / Gemini 即可继续。", "ok");
+      } catch {
+        setContFeedback(`续接提示词已生成：\n${cp.prompt}`, "info");
+      }
+    }
+    return;
+  }
+  const restoreBtn = event.target?.closest?.("[data-cont-restore-snap]");
+  if (restoreBtn) {
+    const snapshotId = restoreBtn.dataset.contRestoreSnap;
+    const targetRepoPath = restoreBtn.dataset.contTarget;
+    try {
+      const preview = await postJson("/api/continuity/preview-restore", { snapshotId, targetRepoPath });
+      if (!preview.canApply) {
+        const msg = (preview.blockers || []).map((b) => b.message).join("；");
+        setContFeedback(`安全预检未通过（未改动工作区）：${msg}`, "warning");
+        return;
+      }
+      const res = await postJson("/api/continuity/restore", { snapshotId, targetRepoPath });
+      setContFeedback(
+        res.ok
+          ? `已安全恢复工作快照到 ${res.targetPath}（还原点 ${res.restorePointId}，未产生 Git 提交）。`
+          : `恢复已取消或回滚：${res.error || res.status}`,
+        res.ok ? "ok" : "warning",
+      );
+      await refreshReadiness();
+    } catch (error) {
+      setContFeedback(`恢复失败：${error.message}`, "danger");
+    }
+  }
+});
+
+bind("#cont-restore-points", "click", async (event) => {
+  const rbBtn = event.target?.closest?.("[data-cont-rollback]");
+  if (!rbBtn) return;
+  try {
+    const res = await postJson("/api/continuity/rollback", { restorePointId: rbBtn.dataset.contRollback });
+    setContFeedback(res.ok ? `已将工作区还原至 ${res.restorePointId} 之前的状态。` : `还原失败：${res.message || res.status}`, res.ok ? "ok" : "warning");
+    await refreshReadiness();
+  } catch (error) {
+    setContFeedback(`还原失败：${error.message}`, "danger");
+  }
 });
 
 bind("#btn-sync-bind", "click", async () => {
@@ -828,7 +1054,7 @@ bind("#btn-snapshot-compare", "click", async () => {
   renderUnifiedInventory();
 });
 
-setView("sync");
+setView("continuity");
 renderAll();
 refreshReadiness();
 window.setInterval(refreshReadiness, 10000);
