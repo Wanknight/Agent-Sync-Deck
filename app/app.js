@@ -203,7 +203,14 @@ function renderContinuityWorkspace() {
 
   const autoCard = document.querySelector("#cont-auto-summary");
   if (autoCard && contAutoSummary) {
-    autoCard.innerHTML = `<strong>自动总结预览：</strong>${escapeHtml(contAutoSummary.title)}<br/><span class="muted">进度：${escapeHtml(contAutoSummary.progress)} ｜ 下一步：${escapeHtml(contAutoSummary.nextAction)}</span>`;
+    const srcMap = {
+      handoff: "来自项目 Handoff 文档",
+      "session+git": `来自本机会话草稿（${contAutoSummary.sessionSource || "session"}）+ Git`,
+      "git-only": "仅来自 Git 状态",
+    };
+    const srcLabel = srcMap[contAutoSummary.summarySource] || "自动总结";
+    const redactNote = contAutoSummary.sessionRedactedCount > 0 ? `（已自动脱敏 ${contAutoSummary.sessionRedactedCount} 处）` : "";
+    autoCard.innerHTML = `<strong>自动总结预览 · ${escapeHtml(srcLabel)}${escapeHtml(redactNote)}：</strong>${escapeHtml(contAutoSummary.title)}<br/><span class="muted">目标：${escapeHtml(contAutoSummary.goal || "-")} ｜ 进度：${escapeHtml(contAutoSummary.progress)} ｜ 下一步：${escapeHtml(contAutoSummary.nextAction)}</span>`;
   }
 
   const fb = document.querySelector("#cont-feedback");
@@ -755,7 +762,8 @@ bind("#topbar-sync-check", "click", async () => {
 async function loadAutoSummary(repoPath) {
   if (!repoPath) return;
   try {
-    const res = await fetch(`/api/continuity/auto-summary?repoPath=${encodeURIComponent(repoPath)}`, { cache: "no-store" });
+    const inc = document.querySelector("#cont-include-session")?.checked ? "1" : "0";
+    const res = await fetch(`/api/continuity/auto-summary?repoPath=${encodeURIComponent(repoPath)}&includeSession=${inc}`, { cache: "no-store" });
     if (res && res.ok) {
       const data = await res.json();
       if (data?.summary) {
@@ -786,6 +794,11 @@ async function refreshContinuityProjects() {
 
 bind("#cont-project-select", "change", async (event) => {
   await loadAutoSummary(event.target?.value);
+});
+
+bind("#cont-include-session", "change", async () => {
+  const repoPath = document.querySelector("#cont-project-select")?.value;
+  if (repoPath) await loadAutoSummary(repoPath);
 });
 
 async function pullContinuityBundles() {
@@ -823,6 +836,7 @@ async function saveContinuity(includeWorkspaceSnapshot) {
     nextAction: document.querySelector("#cont-next")?.value?.trim() || "",
     decisions: document.querySelector("#cont-decisions")?.value || "",
     blockers: document.querySelector("#cont-blockers")?.value || "",
+    includeSessionDraft: Boolean(document.querySelector("#cont-include-session")?.checked),
     includeWorkspaceSnapshot,
     publishToRemote: Boolean(document.querySelector("#cont-publish-remote")?.checked),
   };

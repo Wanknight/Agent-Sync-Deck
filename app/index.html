@@ -83,6 +83,7 @@
             </div>
 
             <div class="sync-action-row">
+              <label class="inline-label"><input type="checkbox" id="cont-include-session" checked /> 参考本机最近 Codex/Claude 会话草稿（仅本机只读提炼并脱敏，原始会话永不上传）</label>
               <label class="inline-label"><input type="checkbox" id="cont-include-ws" checked /> 同时打包未提交工作快照（自动排除 venv / node_modules / .env / 含敏感信息的新文件）</label>
               <label class="inline-label"><input type="checkbox" id="cont-publish-remote" checked /> 同时推送到私有同步仓库</label>
             </div>
@@ -102,6 +103,21 @@
                 <input id="cont-next" class="compact-input" type="text" placeholder="留空则自动推导下一步" />
                 <textarea id="cont-decisions" class="compact-textarea" rows="2" placeholder="关键决策与理由（每行一条，可选）"></textarea>
                 <textarea id="cont-blockers" class="compact-textarea" rows="2" placeholder="当前阻塞项（每行一条，可选）"></textarea>
+              </div>
+            </details>
+
+            <details class="cont-manual-details">
+              <summary>推荐：接入 Agent（handoff 技能 / 自有 MCP）让当前正在干活的 AI 主动总结</summary>
+              <div class="auto-summary-card">
+                <p>在 Codex / Claude Code 中接入 <code>agent-deck-continuity</code> MCP 后，下班前直接说「执行 handoff 保存当前进度」即可（即使未提交 Git 也能总结）：</p>
+                <pre class="prompt-preview">{
+  "mcpServers": {
+    "agent-deck-continuity": {
+      "command": "node",
+      "args": ["F:/work/AI/workspace/Agent-Deck/app/mcp-server.mjs"]
+    }
+  }
+}</pre>
               </div>
             </details>
 

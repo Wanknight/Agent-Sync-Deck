@@ -12,8 +12,10 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { runGit } from "./git-adapter.mjs";
+import { loadProjectHandoff } from "./handoff-parser.mjs";
 import { canonicalizeJson, normalizeTextToLf, sha256Hex, sha256Ref } from "./inventory.mjs";
 import { scanSensitiveContent } from "./policy.mjs";
+import { extractLatestSessionDraft } from "./session-digest.mjs";
 
 const EXCLUDED_UNTRACKED_SEGMENTS = new Set([
   "node_modules",
@@ -292,7 +294,7 @@ export async function captureWorkspaceSnapshot({
   };
 }
 
-export async function autoSummarizeProject(repoPath, { gitRunner = runGit } = {}) {
+export async function autoSummarizeProject(repoPath, { gitRunner = runGit, includeSessionDraft = false, homeDir = undefined } = {}) {
   const info = await inspectGitProject(repoPath, { gitRunner });
   if (!info) return null;
 
@@ -307,54 +309,67 @@ export async function autoSummarizeProject(repoPath, { gitRunner = runGit } = {}
   const allTouched = [...info.modifiedFiles, ...info.untrackedFiles.slice(0, 30)];
   const topDirs = [...new Set(allTouched.map((p) => (p.includes("/") ? p.split("/")[0] : p)))].slice(0, 4);
 
-  // Extract handoff hint if project already has .agent-deck/handoffs/*.md
-  let handoffNext = "";
-  const handoffDir = join(info.localPath, ".agent-deck", "handoffs");
-  if (existsSync(handoffDir)) {
-    try {
-      const mdFiles = readdirSync(handoffDir).filter((f) => f.endsWith(".md")).sort();
-      if (mdFiles.length) {
-        const text = readFileSync(join(handoffDir, mdFiles[mdFiles.length - 1]), "utf8");
-        const nextMatch = text.split(/\r?\n/).find((l) => /^next\s*:/i.test(l));
-        if (nextMatch) handoffNext = nextMatch.replace(/^next\s*:\s*/i, "").trim();
-      }
-    } catch {
-      // Ignore unreadable handoff directory.
-    }
-  }
+  const handoff = loadProjectHandoff(info.localPath);
+  const sessionDraft = includeSessionDraft ? extractLatestSessionDraft(info.localPath, { homeDir }) : null;
 
-  const title = info.dirtyCount > 0
-    ? `${info.projectName} · ${info.branch}（${info.dirtyCount} 项未提交改动）`
-    : latestSubject
-      ? `${info.projectName} · ${latestSubject}`
-      : `${info.projectName} · ${info.branch} 检查点`;
+  let summarySource = "git-only";
+  if (handoff) summarySource = "handoff";
+  else if (sessionDraft) summarySource = "session+git";
 
-  const goal = latestSubject
-    ? `基于最近提交「${latestSubject}」继续推进 ${info.branch} 分支。`
-    : `保存 ${info.projectName}（${info.branch}）当前工作进度。`;
+  const title = handoff?.title
+    || (info.dirtyCount > 0
+      ? `${info.projectName} · ${info.branch}（${info.dirtyCount} 项未提交改动）`
+      : latestSubject
+        ? `${info.projectName} · ${latestSubject}`
+        : `${info.projectName} · ${info.branch} 检查点`);
+
+  const goal = handoff?.goal
+    || sessionDraft?.goalDraft
+    || (latestSubject
+      ? `基于最近提交「${latestSubject}」继续推进 ${info.branch} 分支。`
+      : `保存 ${info.projectName}（${info.branch}）当前工作进度。`);
 
   const progressParts = [];
+  if (handoff?.progress) {
+    progressParts.push(handoff.progress);
+  } else if (sessionDraft?.progressDraft) {
+    progressParts.push(`会话结论（${sessionDraft.source}）：${sessionDraft.progressDraft}`);
+  }
   if (info.stagedCount || info.unstagedCount || info.untrackedCount) {
-    progressParts.push(`暂存 ${info.stagedCount} / 未暂存 ${info.unstagedCount} / 新增文本 ${info.untrackedCount}`);
+    progressParts.push(`工作区：暂存 ${info.stagedCount} / 未暂存 ${info.unstagedCount} / 新增文本 ${info.untrackedCount}`);
   } else {
     progressParts.push("工作区干净，与 HEAD 一致");
   }
   if (diffStat) progressParts.push(diffStat);
   if (topDirs.length) progressParts.push(`涉及目录/文件：${topDirs.join("、")}`);
-  if (recentCommits.length) progressParts.push(`最近提交：${recentCommits.join("；")}`);
+  if (!handoff && !sessionDraft && recentCommits.length) {
+    progressParts.push(`最近提交：${recentCommits.join("；")}`);
+  }
 
-  const nextAction = handoffNext
+  const decisions = handoff?.decisions?.length
+    ? handoff.decisions
+    : recentCommits.length
+      ? [`当前基于分支 ${info.branch}（${(info.headSha || "").slice(0, 8)}）`]
+      : [];
+
+  const blockers = handoff?.blockers?.length ? handoff.blockers : [];
+
+  const nextAction = handoff?.nextAction
     || (allTouched.length
       ? `核对并继续处理 ${allTouched.slice(0, 5).join("、")}${allTouched.length > 5 ? ` 等 ${allTouched.length} 个文件` : ""}，完成后运行测试。`
       : "从当前 HEAD 继续下一项任务。");
 
   return {
     project: info,
+    summarySource,
+    handoffSource: handoff?.source || null,
+    sessionSource: sessionDraft?.source || null,
+    sessionRedactedCount: sessionDraft?.redactedCount || 0,
     title,
     goal,
     progress: progressParts.join("；"),
-    decisions: recentCommits.length ? [`当前基于分支 ${info.branch}（${(info.headSha || "").slice(0, 8)}）`] : [],
-    blockers: [],
+    decisions,
+    blockers,
     nextAction,
     filesTouched: allTouched.slice(0, 50),
     recentCommits,

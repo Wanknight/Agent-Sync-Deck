@@ -674,8 +674,9 @@ export async function handleApi(route, services = {}) {
 
     if (pathname === "/api/continuity/auto-summary" && method === "GET") {
       const repoPath = String(parsedRoute.searchParams.get("repoPath") || "").trim();
+      const includeSessionDraft = parsedRoute.searchParams.get("includeSession") === "1";
       if (!repoPath) return apiError(400, "missing_repo_path", "请选择一个项目仓库。");
-      const summary = await autoSummarizeProject(repoPath);
+      const summary = await autoSummarizeProject(repoPath, { includeSessionDraft });
       if (!summary) return apiError(400, "not_git_repo", "所选目录不是 Git 仓库。");
       return { statusCode: 200, body: { ok: true, summary } };
     }
@@ -683,7 +684,9 @@ export async function handleApi(route, services = {}) {
     if (pathname === "/api/continuity/save" && method === "POST") {
       const repoPath = String(body.repoPath || "").trim();
       if (!repoPath) return apiError(400, "missing_repo_path", "请选择一个项目仓库。");
-      const autoSummary = await autoSummarizeProject(repoPath);
+      const autoSummary = await autoSummarizeProject(repoPath, {
+        includeSessionDraft: Boolean(body.includeSessionDraft),
+      });
       if (!autoSummary) return apiError(400, "not_git_repo", "所选目录不是 Git 仓库。");
       const project = autoSummary.project;
 
