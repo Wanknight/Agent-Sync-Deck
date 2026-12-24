@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Agent-Deck 声明式恢复</title>
+    <title>Agent-Deck 跨设备环境同步</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -13,26 +13,26 @@
           <div class="brand-mark">AD</div>
           <div>
             <div class="brand-name">Agent-Deck</div>
-            <div class="brand-subtitle">Declarative restore</div>
+            <div class="brand-subtitle">v0.2 跨设备同步试用版</div>
           </div>
         </div>
 
         <nav class="nav-list" aria-label="主导航">
-          <button class="nav-item active" data-view="overview" title="全局仪表盘">
+          <button class="nav-item active" data-view="sync" title="同步中心">
             <span class="nav-icon">01</span>
-            <span>全局仪表盘</span>
+            <span>同步中心</span>
           </button>
-          <button class="nav-item" data-view="environment" title="环境部署">
+          <button class="nav-item" data-view="profile" title="资源与快照">
             <span class="nav-icon">02</span>
-            <span>环境部署</span>
+            <span>资源与快照</span>
           </button>
-          <button class="nav-item" data-view="profile" title="甲板声明">
+          <button class="nav-item" data-view="backups" title="备份与还原">
             <span class="nav-icon">03</span>
-            <span>甲板声明</span>
+            <span>备份与还原</span>
           </button>
-          <button class="nav-item" data-view="restore" title="恢复计划">
+          <button class="nav-item" data-view="environment" title="环境检测">
             <span class="nav-icon">04</span>
-            <span>恢复计划</span>
+            <span>环境检测</span>
           </button>
           <button class="nav-item" data-view="health" title="健康与续接">
             <span class="nav-icon">05</span>
@@ -41,162 +41,230 @@
         </nav>
 
         <div class="repo-card">
-          <div class="repo-label">P0 推理约束</div>
-          <div class="repo-name">第一性原理 / 贝叶斯 / 奥卡姆剃刀</div>
-          <div class="repo-meta">只做声明式恢复闭环，不迁移登录态和原始 session。</div>
+          <div class="repo-label">安全保护</div>
+          <div class="repo-name">默认仅本机 · 写前备份</div>
+          <div class="repo-meta">仅同步已授权的 Skills 与全局规则。密钥、登录态、内网地址、auth.json 与 config.toml 始终留在本机。</div>
         </div>
       </aside>
 
       <main class="workspace">
         <header class="topbar">
           <div>
-            <h1 id="view-title">全局仪表盘</h1>
-            <p id="view-subtitle">从旧环境导出甲板声明，在新环境预览恢复、半自动执行并验证可继续工作。</p>
+            <h1 id="view-title">同步中心</h1>
+            <p id="view-subtitle">通过私有 Git 仓库在公司和家庭电脑之间安全同步 Skills 与全局规则。</p>
           </div>
           <div class="topbar-actions">
-            <span class="platform-pill" id="platform-pill">Windows / macOS</span>
-            <button class="icon-button" data-refresh-readiness title="刷新检测" aria-label="刷新检测">↻</button>
-            <button class="primary-button" data-target-view="restore">查看恢复计划</button>
+            <span class="platform-pill" id="platform-pill">正在检测系统</span>
+            <button class="icon-button" data-refresh-readiness title="刷新状态" aria-label="刷新状态">↻</button>
+            <button class="primary-button" id="topbar-sync-check" type="button">立即检查</button>
           </div>
         </header>
 
-        <section class="view active" id="overview">
-          <div class="dashboard-hero">
-            <article class="hero-panel">
-              <div class="panel-kicker">声明式恢复闭环</div>
-              <div class="hero-score">
-                <strong id="readiness-score">0%</strong>
-                <span id="readiness-score-label">等待检测</span>
+        <!-- 01: 同步中心（默认首页） -->
+        <section class="view active" id="sync">
+          <div class="panel sync-hero-panel">
+            <div class="panel-header">
+              <div>
+                <h2>私有 Git 同步仓库</h2>
+                <p id="sync-status-meta">尚未连接同步仓库。请填写私有 Git 仓库地址或本地裸仓库路径后点击「连接仓库」。</p>
               </div>
-              <div class="progress-track">
-                <div class="progress-fill" id="readiness-progress" style="width: 0%"></div>
+              <div class="card-actions">
+                <span class="status warning" id="sync-connection-badge">未连接</span>
+                <button class="secondary-button" id="btn-sync-pause" type="button">暂停同步</button>
               </div>
-              <p id="overview-deployment-line">正在读取本机环境、甲板声明和恢复计划。</p>
-              <div class="hero-actions">
-                <button class="primary-button" data-target-view="profile">甲板声明</button>
-                <button class="secondary-button" data-target-view="health">健康与续接</button>
-              </div>
-            </article>
+            </div>
 
-            <article class="panel restore-map">
-              <div class="panel-header compact">
-                <div>
-                  <h2>恢复地图</h2>
-                  <p>扫描导出、连接声明、预览恢复、健康验证。</p>
-                </div>
-                <span class="status warning" id="restore-map-status">检测中</span>
-              </div>
-              <div class="restore-flow">
-                <div class="flow-step complete">
-                  <span>1</span>
-                  <div>
-                    <strong>旧机扫描</strong>
-                    <small id="flow-profile">等待甲板声明</small>
-                  </div>
-                </div>
-                <div class="flow-step active">
-                  <span>2</span>
-                  <div>
-                    <strong>新机检测</strong>
-                    <small id="flow-detect">等待检测</small>
-                  </div>
-                </div>
-                <div class="flow-step">
-                  <span>3</span>
-                  <div>
-                    <strong>恢复预览</strong>
-                    <small id="flow-restore">等待计划</small>
-                  </div>
-                </div>
-                <div class="flow-step">
-                  <span>4</span>
-                  <div>
-                    <strong>健康续接</strong>
-                    <small id="flow-continuity">等待 handoff</small>
-                  </div>
-                </div>
-              </div>
-            </article>
+            <div class="sync-connect-row">
+              <input
+                id="sync-repo-input"
+                class="compact-input sync-repo-input"
+                type="text"
+                placeholder="例如：https://github.com/你的账号/my-agent-sync.git 或本地裸仓库路径"
+              />
+              <button class="secondary-button" id="btn-sync-bind" type="button">连接仓库</button>
+            </div>
+
+            <div class="sync-action-row">
+              <button class="primary-button" id="btn-sync-check" type="button">立即检查</button>
+              <button class="primary-button" id="btn-sync-publish" type="button">一键发布选中项</button>
+              <button class="secondary-button" id="btn-sync-apply" type="button">应用接收选中项</button>
+              <button class="secondary-button" data-target-view="profile" type="button">选择共享资源</button>
+              <button class="secondary-button" data-target-view="backups" type="button">查看备份与还原</button>
+            </div>
+
+            <div class="sync-feedback" id="sync-feedback" role="status" aria-live="polite">
+              提示：首次使用请先连接一个空的私有测试 Git 仓库，然后在「资源与快照」里把需要同步的 Skill 或规则标记为「允许共享」。
+            </div>
           </div>
 
-          <div class="metric-row dashboard-metrics">
+          <div class="metric-row sync-metrics">
             <article class="metric">
-              <span>底座就绪</span>
-              <strong id="metric-installed">0</strong>
-              <small>工具与账号</small>
+              <span>待接收</span>
+              <strong id="sync-metric-receive">0</strong>
+              <small>远端有更新或新资源</small>
             </article>
-            <article class="metric danger-metric">
-              <span>待处理</span>
-              <strong id="metric-pending">0</strong>
-              <small>缺失、冲突、阻塞、手动</small>
+            <article class="metric">
+              <span>待发布</span>
+              <strong id="sync-metric-publish">0</strong>
+              <small>已授权且可发布到仓库</small>
             </article>
             <article class="metric warning-metric">
-              <span>可恢复资源</span>
-              <strong id="metric-resources">0</strong>
-              <small>Skills / rules / MCP / handoffs</small>
+              <span>需决定</span>
+              <strong id="sync-metric-decision">0</strong>
+              <small>冲突、删除候选或已暂停</small>
             </article>
             <article class="metric manual-metric">
-              <span>安全排除</span>
-              <strong id="metric-ignored">0</strong>
-              <small>登录态、缓存、原始会话</small>
+              <span>仅本机</span>
+              <strong id="sync-metric-local">0</strong>
+              <small>未共享或已与远端一致</small>
+            </article>
+            <article class="metric danger-metric">
+              <span>失败与阻塞</span>
+              <strong id="sync-metric-failed">0</strong>
+              <small>敏感拦截、错误或熔断</small>
             </article>
           </div>
 
-          <div class="dashboard-grid">
-            <article class="panel foundation-grid">
-              <div class="panel-header">
-                <div>
-                  <h2>底座安装状态</h2>
-                  <p>环境部署情况来自 readiness 和 deployment plan。</p>
-                </div>
-                <span class="status warning" id="foundation-status">检测中</span>
-              </div>
-              <div class="foundation-matrix" id="foundation-matrix"></div>
-            </article>
+          <div class="compact-list" id="sync-safety-alerts"></div>
 
-            <article class="panel deck-recovery-board">
-              <div class="panel-header">
-                <div>
-                  <h2>待恢复甲板</h2>
-                  <p>恢复队列把可自动项、冲突项、手动项和排除项分组。</p>
-                </div>
-                <span class="status warning" id="deck-recovery-status">待恢复</span>
+          <div class="panel">
+            <div class="panel-header compact">
+              <div>
+                <h2>变更对比与确认</h2>
+                <p>删除、冲突、脚本和敏感拦截项永远不会默认勾选。</p>
               </div>
-              <div class="deck-lanes" id="deck-lanes"></div>
-            </article>
+              <span class="status ok" id="sync-plan-badge">等待检查</span>
+            </div>
+            <div class="restore-plan-board" id="sync-plan-groups">
+              <div class="empty-state">尚未执行检查。连接同步仓库后点击「立即检查」即可查看两端差异。</div>
+            </div>
+          </div>
 
-            <article class="panel">
-              <div class="panel-header compact">
+          <div class="panel a1-panel">
+            <div class="panel-header compact">
+              <div>
+                <h2>快速使用指南</h2>
+                <p>四步完成安全试用，随时可撤销或整批还原。</p>
+              </div>
+            </div>
+            <div class="restore-flow">
+              <div class="flow-step active">
+                <span>1</span>
                 <div>
-                  <h2>原则落点</h2>
-                  <p>第一性原理、贝叶斯、奥卡姆剃刀会直接影响 P0 范围。</p>
+                  <strong>连接测试仓库</strong>
+                  <small>填一个空的私有 Git 仓库地址并点击「连接仓库」</small>
                 </div>
               </div>
-              <div class="principle-list">
-                <span><strong>第一性原理</strong> 工具、账号、资源、续接、验证。</span>
-                <span><strong>贝叶斯</strong> 现有证据支持先补声明式恢复闭环。</span>
-                <span><strong>奥卡姆剃刀</strong> P0 不做云同步、token 迁移和原始 session 复制。</span>
-              </div>
-            </article>
-
-            <article class="panel">
-              <div class="panel-header compact">
+              <div class="flow-step">
+                <span>2</span>
                 <div>
-                  <h2>安全边界</h2>
-                  <p>明确告诉用户哪些内容不会进入恢复包。</p>
+                  <strong>挑选共享资源</strong>
+                  <small>在「资源与快照」把通用 Skill / 规则转为「允许共享」</small>
                 </div>
               </div>
-              <div class="compact-list" id="safety-boundary-list"></div>
-            </article>
+              <div class="flow-step">
+                <span>3</span>
+                <div>
+                  <strong>检查并一键发布</strong>
+                  <small>回到这里点「立即检查」，确认无误后再点「一键发布选中项」</small>
+                </div>
+              </div>
+              <div class="flow-step">
+                <span>4</span>
+                <div>
+                  <strong>异常随时还原</strong>
+                  <small>每次写入前自动备份原始字节，可在「备份与还原」一键恢复</small>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
+        <!-- 02: 资源与快照 -->
+        <section class="view" id="profile">
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>本机资源与共享范围</h2>
+                <p>默认全部为「仅本机」。只有你明确切换为「允许共享」且通过安全检测的资源，才会进入待发布队列。</p>
+              </div>
+              <div class="card-actions">
+                <label class="inline-label" for="device-env-select">设备标签</label>
+                <select id="device-env-select" class="compact-select">
+                  <option value="company">公司电脑 (company)</option>
+                  <option value="home">家庭电脑 (home)</option>
+                </select>
+                <button class="secondary-button" id="btn-snapshot-preview" type="button">共享预览</button>
+              </div>
+            </div>
+            <div class="meta-line" id="inventory-meta">等待读取本机资源清单</div>
+            <div class="status-strip" id="inventory-status-strip"></div>
+            <div class="restore-plan-board" id="inventory-list"></div>
+          </div>
+
+          <div class="panel a1-panel">
+            <div class="panel-header compact">
+              <div>
+                <h2>离线快照导出与只读比较</h2>
+                <p>即使没有 Git 仓库，也可以把已批准的内容导出为可携带快照目录，或在另一台电脑上只读预览差异。</p>
+              </div>
+            </div>
+            <div class="a1-snapshot-bar">
+              <input id="snapshot-name-input" class="compact-input" type="text" value="snapshot-v02" placeholder="新快照名称（仅字母数字._-）" />
+              <button class="primary-button" id="btn-snapshot-export" type="button">导出新快照</button>
+              <select id="snapshot-compare-select" class="compact-select">
+                <option value="">选择已有快照比较</option>
+              </select>
+              <button class="secondary-button" id="btn-snapshot-compare" type="button">只读比较</button>
+            </div>
+            <div class="compact-list" id="snapshot-result-panel"></div>
+          </div>
+        </section>
+
+        <!-- 03: 备份与还原 -->
+        <section class="view" id="backups">
+          <div class="panel">
+            <div class="panel-header compact">
+              <div>
+                <h2>批量还原点</h2>
+                <p>每次批量应用远端变更前，都会自动保存一份原始字节还原点。若同步结果不符合预期，可一键整批还原。</p>
+              </div>
+            </div>
+            <div class="compact-list" id="sync-restore-points">
+              <div class="empty-state">暂无活跃还原点。完成一次接收应用后会自动生成。</div>
+            </div>
+          </div>
+
+          <div class="panel a1-panel">
+            <div class="panel-header compact">
+              <div>
+                <h2>最近同步操作与单次撤销</h2>
+                <p>单次撤销会恢复原始字节并自动暂停该资源的双向覆盖，避免再次被远端改写。</p>
+              </div>
+            </div>
+            <div class="restore-plan-board" id="sync-recent-ops">
+              <div class="empty-state">暂无同步操作记录。</div>
+            </div>
+          </div>
+
+          <div class="panel a1-panel">
+            <div class="panel-header compact">
+              <div>
+                <h2>安全排除与本机保护边界</h2>
+                <p>以下内容始终留在本机，绝不会进入共享仓库或日志。</p>
+              </div>
+            </div>
+            <div class="compact-list" id="safety-boundary-list"></div>
+          </div>
+        </section>
+
+        <!-- 04: 环境检测 -->
         <section class="view" id="environment">
           <div class="section-grid">
             <article class="panel wide">
               <div class="panel-header">
                 <div>
-                  <h2>环境部署</h2>
+                  <h2>本机环境检测</h2>
                   <p>只读检测 Git、Node、npm、Python、Claude Code、Codex 与账号信号。</p>
                 </div>
                 <button class="secondary-button" data-refresh-readiness>重新检测</button>
@@ -208,8 +276,8 @@
             <article class="panel">
               <div class="panel-header compact">
                 <div>
-                  <h2>底座安装队列</h2>
-                  <p>按依赖和状态排序的下一步动作。</p>
+                  <h2>安装队列预览</h2>
+                  <p>当前版本仅展示建议，不自动执行安装。</p>
                 </div>
                 <span class="status warning" id="install-queue-status">检测中</span>
               </div>
@@ -218,94 +286,14 @@
           </div>
         </section>
 
-        <section class="view" id="profile">
-          <div class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>甲板声明</h2>
-                <p>Git 化 profile、资源分组、风险标记和明确排除项。</p>
-              </div>
-              <span class="status warning" id="profile-status">等待扫描</span>
-            </div>
-            <div class="status-strip" id="profile-status-strip"></div>
-            <div class="deck-profile-grid" id="deck-profile-grid"></div>
-          </div>
-
-          <div class="panel a1-panel">
-            <div class="panel-header">
-              <div>
-                <h2>A1 统一资源与快照</h2>
-                <p>选择设备环境标签与共享范围，预览脱敏内容、导出快照或在只读模式下比较差异。</p>
-              </div>
-              <div class="card-actions">
-                <label class="inline-label" for="device-env-select">设备环境</label>
-                <select id="device-env-select" class="compact-select">
-                  <option value="company">公司电脑 (company)</option>
-                  <option value="home">家庭电脑 (home)</option>
-                </select>
-                <button class="secondary-button" id="btn-snapshot-preview" type="button">共享预览</button>
-              </div>
-            </div>
-            <div class="meta-line" id="inventory-meta">等待读取统一资源清单</div>
-            <div class="status-strip" id="inventory-status-strip"></div>
-            <div class="restore-plan-board" id="inventory-list"></div>
-            <div class="a1-snapshot-bar">
-              <input id="snapshot-name-input" class="compact-input" type="text" value="snapshot-a1" placeholder="新快照名称（仅字母数字._-）" />
-              <button class="primary-button" id="btn-snapshot-export" type="button">导出新快照</button>
-              <select id="snapshot-compare-select" class="compact-select">
-                <option value="">选择已有快照比较</option>
-              </select>
-              <button class="secondary-button" id="btn-snapshot-compare" type="button">只读比较</button>
-            </div>
-            <div class="compact-list" id="snapshot-result-panel"></div>
-          </div>
-        </section>
-
-        <section class="view" id="restore">
-          <div class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>恢复计划</h2>
-                <p>差异预览，默认不覆盖；冲突、登录、MCP env、外部授权必须人工确认。</p>
-              </div>
-              <button class="primary-button" data-run-deployment>刷新恢复预览</button>
-            </div>
-            <div class="status-strip" id="restore-status-strip"></div>
-            <div class="restore-plan-board" id="restore-plan-board"></div>
-          </div>
-
-          <div class="panel a1-panel" id="sync-center-panel">
-            <div class="panel-header">
-              <div>
-                <h2>同步中心（A2）</h2>
-                <p>自动检测入队、一键发布、确认接收、备份与一键还原。删除、冲突、异常熔断必须人工处理。</p>
-              </div>
-              <div class="card-actions">
-                <button class="secondary-button" id="btn-sync-check" type="button">立即检查</button>
-                <button class="secondary-button" id="btn-sync-pause" type="button">暂停/恢复</button>
-              </div>
-            </div>
-            <div class="a1-snapshot-bar">
-              <input id="sync-repo-input" class="compact-input" type="text" placeholder="私有 Git 仓库 URL 或本地裸仓库路径" />
-              <button class="secondary-button" id="btn-sync-bind" type="button">连接仓库</button>
-              <button class="primary-button" id="btn-sync-publish" type="button">一键发布选中项</button>
-              <button class="primary-button" id="btn-sync-apply" type="button">应用接收选中项</button>
-            </div>
-            <div class="meta-line" id="sync-status-meta">尚未连接同步仓库</div>
-            <div class="status-strip" id="sync-status-strip"></div>
-            <div class="compact-list" id="sync-safety-alerts"></div>
-            <div class="restore-plan-board" id="sync-plan-groups"></div>
-            <div class="compact-list" id="sync-restore-points"></div>
-          </div>
-        </section>
-
+        <!-- 05: 健康与续接 -->
         <section class="view" id="health">
           <div class="section-grid">
             <article class="panel wide">
               <div class="panel-header">
                 <div>
-                  <h2>健康与续接</h2>
-                  <p>恢复后验证工具、账号、资源落位，并生成 Claude/Codex 续接提示词。</p>
+                  <h2>环境健康概览</h2>
+                  <p>汇总本机工具、账号信号与资源恢复状态。</p>
                 </div>
                 <button class="secondary-button" data-refresh-readiness>重新检测</button>
               </div>
@@ -316,8 +304,8 @@
             <article class="panel">
               <div class="panel-header compact">
                 <div>
-                  <h2>Continuity</h2>
-                  <p>不复制原始 session，只恢复 handoff/checkpoint/plan。</p>
+                  <h2>任务续接</h2>
+                  <p>不复制原始会话，仅基于项目 handoff 文件生成继续工作提示词。</p>
                 </div>
               </div>
               <div class="continuity-list" id="continuity-list"></div>

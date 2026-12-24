@@ -1,23 +1,23 @@
 const views = {
-  overview: {
-    title: "全局仪表盘",
-    subtitle: "从旧环境导出甲板声明，在新环境预览恢复、半自动执行并验证可继续工作。",
-  },
-  environment: {
-    title: "环境部署",
-    subtitle: "检测底座工具、账号登录信号和安装/修复队列。",
+  sync: {
+    title: "同步中心",
+    subtitle: "通过私有 Git 仓库在公司和家庭电脑之间安全同步 Skills 与全局规则。",
   },
   profile: {
-    title: "甲板声明",
-    subtitle: "查看 Git 化 profile、资源分组、风险和安全排除项。",
+    title: "资源与快照",
+    subtitle: "管理本机 Skills 与全局规则的共享范围，或使用离线快照目录预览差异。",
   },
-  restore: {
-    title: "恢复计划",
-    subtitle: "预览 added、conflict、manual、blocked、skipped，再确认执行。",
+  backups: {
+    title: "备份与还原",
+    subtitle: "查看写入前自动保存的还原点、最近操作与单次撤销入口。",
+  },
+  environment: {
+    title: "环境检测",
+    subtitle: "只读检测底座工具、账号登录信号与安装建议。",
   },
   health: {
     title: "健康与续接",
-    subtitle: "验证恢复结果，并生成 Claude/Codex 的继续工作提示词。",
+    subtitle: "查看环境健康概览并生成继续工作提示词。",
   },
 };
 
@@ -31,18 +31,10 @@ let latestPreview = null;
 let latestSnapshotResult = null;
 let syncStatus = null;
 let latestSyncPlan = null;
-
-function sessionToken() {
-  return document.querySelector?.('meta[name="agent-deck-token"]')?.content || "";
-}
-
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+let syncFeedbackText = "提示：首次使用请先连接一个空的私有测试 Git 仓库，然后在「资源与快照」里把需要同步的 Skill 或规则标记为「允许共享」。";
+let syncFeedbackTone = "info";
+const selectedPubIds = new Set();
+const selectedRecvIds = new Set();
 
 const stateLabels = {
   ok: "已就绪",
@@ -59,11 +51,47 @@ const stateLabels = {
   failed: "失败",
   warning: "需关注",
   unknown: "未知",
+  "receive-add": "远端新增",
+  "receive-update": "远端更新",
+  "receive-restore-missing": "本机缺失可恢复",
+  "receive-delete": "远端删除候选",
+  "publish-add": "本机新增待发",
+  "publish-update": "本机更新待发",
+  "publish-blocked": "发布被拦截",
+  "conflict-modify": "双端修改冲突",
+  "conflict-unpaired": "同名内容不同",
+  "conflict-delete-modify": "删除与修改冲突",
+  "paused-local-override": "撤销后已暂停",
+  "resolve-local-drift": "双绑定内容漂移",
+  "missing-candidate": "本机已消失",
+  "local-only": "仅本机",
+  "noop-aligned": "两端一致",
+  "link-same": "内容一致可关联",
+  "deleted-remembered": "已记住删除",
+  completed: "已完成",
+  "rolled-back": "已回滚",
+  "recovery-required": "需人工核查",
+  prepared: "准备中",
+  "applied-local": "已写入待校验",
+  "verified-local": "已校验",
+  paused: "已暂停",
 };
 
+function sessionToken() {
+  return document.querySelector?.('meta[name="agent-deck-token"]')?.content || "";
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 function statusClass(state) {
-  if (["ok", "installed", "ready", "added"].includes(state)) return "ok";
-  if (["warning", "unknown", "manual", "repairable", "changed", "conflict", "skipped"].includes(state)) return "warning";
+  if (["ok", "installed", "ready", "added", "completed"].includes(state)) return "ok";
+  if (["warning", "unknown", "manual", "repairable", "changed", "conflict", "skipped", "rolled-back", "paused"].includes(state)) return "warning";
   return "danger";
 }
 
@@ -83,14 +111,17 @@ function setStatus(selector, state, value = statusText(state)) {
   node.textContent = value;
 }
 
-function percent(part, total) {
-  if (!total) return 0;
-  return Math.round((part / total) * 100);
+function setSyncFeedback(message, tone = "info") {
+  syncFeedbackText = message;
+  syncFeedbackTone = tone;
+  const el = document.querySelector("#sync-feedback");
+  if (!el) return;
+  el.textContent = message;
+  el.className = `sync-feedback ${tone}`;
 }
 
-function resourceCount() {
-  if (!deckProfile?.resources) return 0;
-  return Object.values(deckProfile.resources).reduce((sum, entries) => sum + (entries?.length || 0), 0) + (deckProfile.handoffs?.length || 0);
+function readyAccountCount() {
+  return readiness?.accounts?.filter((account) => account.status === "ok").length || 0;
 }
 
 function pendingRestoreCount() {
@@ -98,19 +129,11 @@ function pendingRestoreCount() {
   return (summary.conflict || 0) + (summary.manual || 0) + (summary.blocked || 0);
 }
 
-function readyAccountCount() {
-  return readiness?.accounts?.filter((account) => account.status === "ok").length || 0;
-}
-
-function commandChecks() {
-  return readiness?.checks?.filter((check) => check.kind === "command") || [];
-}
-
 function renderStatusChip(item) {
   return `
     <div class="status-chip">
-      <strong>${item.label}</strong>
-      <span>${item.value}</span>
+      <strong>${escapeHtml(item.label)}</strong>
+      <span>${escapeHtml(item.value)}</span>
     </div>
   `;
 }
@@ -133,165 +156,169 @@ function renderPlatformPill() {
   setText("#platform-pill", readiness?.platform ? `${readiness.platform.os} / ${readiness.platform.arch}` : "正在检测系统");
 }
 
-function renderFoundationMatrix() {
-  const host = document.querySelector("#foundation-matrix");
-  if (!host) return;
-  const checks = readiness?.checks || [];
-  host.innerHTML = checks.length
-    ? checks
-        .map(
-          (check) => `
-            <div class="foundation-cell ${statusClass(check.status)}">
-              <span>${check.kind === "command" ? "工具" : check.kind === "account" ? "账号" : "路径"}</span>
-              <strong>${check.label}</strong>
-              <small>${statusText(check.status)}</small>
-            </div>
-          `,
-        )
-        .join("")
-    : `<div class="empty-state">等待检测结果。</div>`;
-}
-
-function renderDeckLanes() {
-  const host = document.querySelector("#deck-lanes");
-  if (!host) return;
-  const steps = restorePlan?.steps || [];
-  const lanes = [
-    { title: "可自动恢复", state: "ok", items: steps.filter((step) => ["added", "changed"].includes(step.status)) },
-    { title: "需要确认", state: "warning", items: steps.filter((step) => ["conflict", "manual"].includes(step.status)) },
-    { title: "被阻塞", state: "danger", items: steps.filter((step) => step.status === "blocked") },
-    { title: "明确排除", state: "warning", items: steps.filter((step) => step.status === "skipped") },
-  ];
-
-  host.innerHTML = lanes
-    .map(
-      (lane) => `
-        <div class="deck-lane">
-          <div class="lane-title">
-            <strong>${lane.title}</strong>
-            <span class="status ${statusClass(lane.state)}">${lane.items.length}</span>
-          </div>
-          ${
-            lane.items.length
-              ? lane.items.slice(0, 5).map((item) => `<span class="lane-card">${item.label}: ${statusText(item.status)}</span>`).join("")
-              : `<span class="lane-card muted">暂无项目</span>`
-          }
-        </div>
-      `,
-    )
-    .join("");
-}
-
 function renderSafetyBoundary() {
   const host = document.querySelector("#safety-boundary-list");
   if (!host) return;
-  host.innerHTML = (deckProfile?.ignored || [])
-    .map((item) => `<div class="queue-item"><strong>${item.id}</strong><span>${item.reason}</span></div>`)
-    .join("") || `<div class="queue-item"><strong>安全排除</strong><span>登录态、缓存、日志、数据库和原始 session 默认不迁移。</span></div>`;
-}
-
-function renderOverview() {
-  const planSummary = deploymentPlan?.summary || {};
-  const total = planSummary.total || readiness?.summary?.total || 0;
-  const ready = planSummary.installed || readiness?.summary?.ok || 0;
-  const score = percent(ready, total);
-  const pending = pendingRestoreCount();
-  const ignored = deckProfile?.ignored?.length || 0;
-
-  setText("#readiness-score", `${score}%`);
-  setText("#readiness-score-label", total ? `${ready}/${total} 项底座已就绪` : "等待检测");
-  const progress = document.querySelector("#readiness-progress");
-  if (progress) progress.style.width = `${score}%`;
-  setStatus("#restore-map-status", pending ? "warning" : "ok", pending ? `${pending} 项需确认` : "闭环清晰");
-  setText("#overview-deployment-line", restorePlan ? `恢复计划包含 ${restorePlan.summary.total} 项，${pending} 项需要人工确认或解除阻塞。` : "正在读取本机环境、甲板声明和恢复计划。");
-  setText("#metric-installed", String(ready));
-  setText("#metric-pending", String(pending));
-  setText("#metric-resources", String(resourceCount()));
-  setText("#metric-ignored", String(ignored));
-  setText("#flow-profile", deckProfile?.profile?.name || "等待甲板声明");
-  setText("#flow-detect", readiness ? `${readiness.summary.ok}/${readiness.summary.total} ready` : "等待检测");
-  setText("#flow-restore", restorePlan ? `${restorePlan.summary.total} restore steps` : "等待计划");
-  setText("#flow-continuity", continuity?.items?.length ? `${continuity.items.length} 个续接入口` : "等待 handoff");
-  setStatus("#foundation-status", planSummary.missing || planSummary.blocked ? "warning" : "ok", total ? `${ready}/${total}` : "检测中");
-  setStatus("#deck-recovery-status", pending ? "warning" : "ok", restorePlan ? `${restorePlan.summary.total} 项` : "待恢复");
-
-  renderFoundationMatrix();
-  renderDeckLanes();
-  renderSafetyBoundary();
-}
-
-function renderEnvironment() {
-  const host = document.querySelector("#tool-list");
-  if (!host) return;
-  if (!readiness) {
-    host.innerHTML = `<div class="tool-card"><div><strong>正在检测</strong><span>读取本机工具链状态。</span></div><span class="status warning">loading</span></div>`;
-    return;
-  }
-  host.innerHTML = readiness.checks
-    .map(
-      (check) => `
-        <div class="tool-card">
-          <div>
-            <strong>${check.label}</strong>
-            <span>${formatCheckDetail(check)}</span>
-          </div>
-          <div class="card-actions">
-            <span class="status ${statusClass(check.status)}">${statusText(check.status)}</span>
-            <button class="small-button ${check.status !== "ok" ? "primary" : ""}">${actionForCheck(check)}</button>
-          </div>
-        </div>
-      `,
-    )
-    .join("");
-  setText("#readiness-meta", `${readiness.platform.os} / ${readiness.platform.arch} / ${new Date(readiness.generatedAt).toLocaleString()}`);
-  document.querySelector("#environment-status-strip").innerHTML = [
-    { label: "支持目标", value: readiness.platform.supportedTargets?.join(" / ") || "windows / macos" },
-    { label: "账号", value: `${readyAccountCount()}/${readiness.accounts.length} 已登录` },
-    { label: "检测项", value: String(readiness.summary.total || 0) },
-  ]
-    .map(renderStatusChip)
-    .join("");
-  renderInstallQueue();
-}
-
-function renderInstallQueue() {
-  const queue = document.querySelector("#install-queue");
-  const queueStatus = document.querySelector("#install-queue-status");
-  if (!queue) return;
-  const pending = (deploymentPlan?.steps || []).filter((step) => step.status !== "installed");
-  if (queueStatus) {
-    queueStatus.className = `status ${pending.length ? "warning" : "ok"}`;
-    queueStatus.textContent = pending.length ? `${pending.length} pending` : "empty";
-  }
-  queue.innerHTML = pending.length
-    ? pending.map((step) => `<div class="queue-item"><strong>${step.label}</strong><span>${step.detail || step.command || statusText(step.status)}</span></div>`).join("")
-    : `<div class="queue-item"><strong>无阻塞项</strong><span>底座部署计划已满足。</span></div>`;
-}
-
-function renderProfile() {
-  const host = document.querySelector("#deck-profile-grid");
-  if (!host) return;
-  const resources = deckProfile?.resources || {};
-  const rows = [
-    { label: "Profile", value: deckProfile?.profile?.name || "等待扫描" },
-    { label: "Source machine", value: deckProfile?.profile?.source_machine || "unknown" },
-    { label: "Skills", value: String(resources.skills?.length || 0) },
-    { label: "Plugins", value: String(resources.plugins?.length || 0) },
-    { label: "Rules", value: String(resources.rules?.length || 0) },
-    { label: "MCP", value: String(resources.mcp_servers?.length || 0) },
-    { label: "Handoffs", value: String(deckProfile?.handoffs?.length || 0) },
-    { label: "Ignored", value: String(deckProfile?.ignored?.length || 0) },
+  const fixedRules = [
+    { id: "受保护的客户端文件", reason: "auth.json、settings.json、config.toml、.claude.json、state.db、history.jsonl 始终禁止写入与同步。" },
+    { id: "敏感信息自动拦截", reason: "API Key、Token、内网地址/IP、本机绝对路径在进入共享清单前自动拦截。" },
   ];
-  host.innerHTML = rows.map((row) => `<div class="status-chip"><strong>${row.label}</strong><span>${row.value}</span></div>`).join("");
-  setStatus("#profile-status", deckProfile ? "ok" : "warning", deckProfile ? "声明已读取" : "等待扫描");
-  document.querySelector("#profile-status-strip").innerHTML = [
-    { label: "Schema", value: deckProfile?.schema_version || "unknown" },
-    { label: "Git 介质", value: "agent-deck.profile.json" },
-    { label: "安全边界", value: `${deckProfile?.ignored?.length || 0} 个排除项` },
-  ]
-    .map(renderStatusChip)
+  const dynamicIgnored = (deckProfile?.ignored || []).map((item) => ({
+    id: item.id,
+    reason: item.reason,
+  }));
+  host.innerHTML = [...fixedRules, ...dynamicIgnored]
+    .map((item) => `<div class="queue-item"><strong>${escapeHtml(item.id)}</strong><span>${escapeHtml(item.reason)}</span></div>`)
     .join("");
-  renderUnifiedInventory();
+}
+
+function renderSyncCenter() {
+  const metaEl = document.querySelector("#sync-status-meta");
+  if (!metaEl) return;
+
+  const binding = syncStatus?.binding || null;
+  const isPaused = Boolean(syncStatus?.syncPaused);
+  const pauseReason = syncStatus?.pauseReason;
+  const repoInput = document.querySelector("#sync-repo-input");
+  if (repoInput && binding?.destination && !repoInput.value && document.activeElement !== repoInput) {
+    repoInput.value = binding.destination;
+  }
+
+  if (!binding) {
+    setText("#sync-status-meta", "尚未连接同步仓库。请填写私有 Git 仓库地址或本地裸仓库路径后点击「连接仓库」。");
+    setStatus("#sync-connection-badge", "warning", "未连接");
+  } else {
+    const stateLabel = isPaused ? `已暂停 (${pauseReason || "manual"})` : "已连接 · 就绪";
+    setText(
+      "#sync-status-meta",
+      `仓库: ${binding.destination} / 分支: ${binding.branch || "main"} / 上次检查: ${syncStatus.lastCheckedAt ? new Date(syncStatus.lastCheckedAt).toLocaleString() : "未检查"}`,
+    );
+    setStatus("#sync-connection-badge", isPaused ? "warning" : "ok", stateLabel);
+  }
+
+  const pauseBtn = document.querySelector("#btn-sync-pause");
+  if (pauseBtn) {
+    pauseBtn.textContent = isPaused ? "恢复同步" : "暂停同步";
+  }
+
+  const summary = latestSyncPlan?.summary || {};
+  setText("#sync-metric-receive", String(summary.pendingReceive || 0));
+  setText("#sync-metric-publish", String(summary.pendingPublish || 0));
+  setText("#sync-metric-decision", String(summary.needsDecision || 0));
+  setText("#sync-metric-local", String(summary.localOnly || 0));
+  setText("#sync-metric-failed", String(summary.failed || 0));
+
+  const feedbackEl = document.querySelector("#sync-feedback");
+  if (feedbackEl) {
+    feedbackEl.textContent = syncFeedbackText;
+    feedbackEl.className = `sync-feedback ${syncFeedbackTone}`;
+  }
+
+  const alertsEl = document.querySelector("#sync-safety-alerts");
+  if (alertsEl) {
+    const alerts = [
+      ...(latestSyncPlan?.anomalies?.alerts || []),
+      ...(syncStatus?.recoveryReport || [])
+        .filter((r) => r.decision === "recovery-required")
+        .map((r) => ({ code: "recovery-required", message: `操作 ${r.operationId} 中断待人工核查，已自动暂停同步` })),
+    ];
+    alertsEl.innerHTML = alerts
+      .map((a) => `<div class="queue-item danger-item"><strong>安全拦截：${escapeHtml(a.code)}</strong><span>${escapeHtml(a.message)}</span></div>`)
+      .join("");
+  }
+
+  const badge = document.querySelector("#sync-plan-badge");
+  if (badge) {
+    if (!latestSyncPlan) {
+      setStatus("#sync-plan-badge", "warning", "等待检查");
+    } else if (latestSyncPlan.anomalies?.blocked) {
+      setStatus("#sync-plan-badge", "failed", "触发熔断");
+    } else {
+      const pendingCount = (summary.pendingReceive || 0) + (summary.pendingPublish || 0) + (summary.needsDecision || 0);
+      setStatus("#sync-plan-badge", pendingCount ? "warning" : "ok", pendingCount ? `${pendingCount} 项待处理` : "两端已对齐");
+    }
+  }
+
+  const groupsEl = document.querySelector("#sync-plan-groups");
+  if (groupsEl) {
+    if (!latestSyncPlan?.groups) {
+      groupsEl.innerHTML = `<div class="empty-state">尚未执行检查。连接同步仓库后点击「立即检查」即可查看两端差异。</div>`;
+    } else {
+      const sections = [
+        { key: "pendingReceive", title: "待接收", selectable: true, role: "recv", set: selectedRecvIds },
+        { key: "pendingPublish", title: "待发布", selectable: true, role: "pub", set: selectedPubIds },
+        { key: "needsDecision", title: "需决定（默认不勾选）", selectable: false, role: "dec", set: null },
+        { key: "failed", title: "失败与阻塞", selectable: false, role: "fail", set: null },
+        { key: "localOnly", title: "仅本机 / 已一致", selectable: false, role: "local", set: null },
+      ];
+      const rows = sections.flatMap((sec) =>
+        (latestSyncPlan.groups[sec.key] || []).map((item) => {
+          const checked = sec.selectable && sec.set.has(item.resourceId);
+          return `
+            <div class="restore-row">
+              <div>
+                <strong>${sec.selectable ? `<input type="checkbox" data-sync-role="${sec.role}" value="${escapeHtml(item.resourceId)}" ${checked ? "checked" : ""} /> ` : ""}${escapeHtml(item.logicalName)}</strong>
+                <span>${escapeHtml(sec.title)} / ${escapeHtml(statusText(item.action))}</span>
+                <span class="muted">${escapeHtml(item.reason || "")}</span>
+              </div>
+              <div class="card-actions">
+                <span class="status ${sec.key === "failed" ? "danger" : sec.key === "needsDecision" ? "warning" : "ok"}">${escapeHtml(statusText(item.action))}</span>
+              </div>
+            </div>
+          `;
+        }),
+      );
+      groupsEl.innerHTML = rows.length ? rows.join("") : `<div class="empty-state">当前无待同步变更。</div>`;
+    }
+  }
+
+  renderBackupsView();
+}
+
+function renderBackupsView() {
+  const rpEl = document.querySelector("#sync-restore-points");
+  if (rpEl) {
+    const rps = (syncStatus?.restorePoints || []).filter((r) => r.status === "active");
+    rpEl.innerHTML = rps.length
+      ? rps
+          .map(
+            (rp) => `
+              <div class="restore-row">
+                <div>
+                  <strong>还原点 ${escapeHtml(rp.restorePointId)}</strong>
+                  <span>包含 ${rp.operationIds.length} 个操作 / ${escapeHtml(new Date(rp.createdAt).toLocaleString())}</span>
+                </div>
+                <button class="secondary-button" data-rollback-rp="${escapeHtml(rp.restorePointId)}" type="button">整批还原</button>
+              </div>
+            `,
+          )
+          .join("")
+      : `<div class="empty-state">暂无活跃还原点。完成一次接收应用后会自动生成。</div>`;
+  }
+
+  const opsEl = document.querySelector("#sync-recent-ops");
+  if (opsEl) {
+    const ops = syncStatus?.recentOperations || [];
+    opsEl.innerHTML = ops.length
+      ? ops
+          .map(
+            (op) => `
+              <div class="restore-row">
+                <div>
+                  <strong>${escapeHtml(op.resourceId || op.operationId)}</strong>
+                  <span>${escapeHtml(statusText(op.action))} / ${escapeHtml(new Date(op.updatedAt).toLocaleString())}</span>
+                  ${op.errorMessage ? `<span class="muted">${escapeHtml(op.errorMessage)}</span>` : ""}
+                </div>
+                <div class="card-actions">
+                  <span class="status ${statusClass(op.status)}">${escapeHtml(statusText(op.status))}</span>
+                  ${op.status === "completed" && op.backupRef ? `<button class="small-button" data-undo-op="${escapeHtml(op.operationId)}" type="button">撤销</button>` : ""}
+                </div>
+              </div>
+            `,
+          )
+          .join("")
+      : `<div class="empty-state">暂无同步操作记录。</div>`;
+  }
 }
 
 function renderUnifiedInventory() {
@@ -300,12 +327,12 @@ function renderUnifiedInventory() {
   const summary = unifiedInventory?.summary;
   const resources = unifiedInventory?.resources || [];
   const envSelect = document.querySelector("#device-env-select");
-  if (envSelect && unifiedInventory?.device?.environment) {
+  if (envSelect && unifiedInventory?.device?.environment && document.activeElement !== envSelect) {
     envSelect.value = unifiedInventory.device.environment;
   }
   const metaText = unifiedInventory?.device
-    ? `设备 ID: ${unifiedInventory.device.deviceId} / 标签: ${unifiedInventory.device.environment} / 扫描完整性: ${unifiedInventory.completeness || "complete"}`
-    : "等待读取统一资源清单";
+    ? `设备 ID: ${unifiedInventory.device.deviceId} / 标签: ${unifiedInventory.device.environment === "company" ? "公司电脑" : "家庭电脑"} / 扫描完整性: ${unifiedInventory.completeness === "complete" ? "完整" : "部分"}`
+    : "等待读取本机资源清单";
   setText("#inventory-meta", metaText);
 
   const strip = document.querySelector("#inventory-status-strip");
@@ -328,13 +355,21 @@ function renderUnifiedInventory() {
         .map((item) => {
           const isShared = item.scope === "shared";
           const status = item.shareable ? "ok" : item.projectionStatus === "blocked" ? "failed" : "warning";
-          const label = item.shareable ? "可共享" : item.projectionStatus === "local-only" ? "仅本机" : item.projectionStatus === "needs-decision" ? "需决定" : item.projectionStatus === "blocked" ? "被阻塞" : "已排除";
-          const reason = (item.excludedReasons || []).join("；") || `${item.fileCount || 0} 个文件`;
+          const label = item.shareable
+            ? "可共享"
+            : item.projectionStatus === "local-only"
+              ? "仅本机"
+              : item.projectionStatus === "needs-decision"
+                ? "需决定"
+                : item.projectionStatus === "blocked"
+                  ? "被阻塞"
+                  : "已排除";
+          const reason = (item.excludedReasons || []).join("；") || `${item.fileCount || 0} 个文本文件`;
           return `
             <div class="restore-row">
               <div>
                 <strong>${escapeHtml(item.logicalName)}</strong>
-                <span>${escapeHtml(item.kind)} / 绑定: ${escapeHtml((item.bindings || []).join(", "))}</span>
+                <span>${item.kind === "skill" ? "Skill" : "全局规则"} / 绑定: ${escapeHtml((item.bindings || []).join(", "))}</span>
                 <span class="muted">${escapeHtml(reason)}</span>
               </div>
               <div class="card-actions">
@@ -350,7 +385,8 @@ function renderUnifiedInventory() {
   const compareSelect = document.querySelector("#snapshot-compare-select");
   if (compareSelect && Array.isArray(unifiedInventory?.snapshotsAvailable)) {
     const currentVal = compareSelect.value;
-    compareSelect.innerHTML = `<option value="">选择已有快照比较</option>` +
+    compareSelect.innerHTML =
+      `<option value="">选择已有快照比较</option>` +
       unifiedInventory.snapshotsAvailable
         .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
         .join("");
@@ -363,138 +399,81 @@ function renderUnifiedInventory() {
   }
 }
 
-function renderSyncCenter() {
-  const metaEl = document.querySelector("#sync-status-meta");
-  if (!metaEl) return;
-  if (!syncStatus) {
-    setText("#sync-status-meta", "尚未读取同步状态");
+function renderEnvironment() {
+  const host = document.querySelector("#tool-list");
+  if (!host) return;
+  if (!readiness) {
+    host.innerHTML = `<div class="tool-card"><div><strong>正在检测</strong><span>读取本机工具链状态。</span></div><span class="status warning">检测中</span></div>`;
     return;
   }
-  const binding = syncStatus.binding;
-  const pauseText = syncStatus.syncPaused ? `已暂停 (${syncStatus.pauseReason || "paused"})` : "运行中";
-  setText(
-    "#sync-status-meta",
-    binding
-      ? `仓库: ${binding.destination} / 分支: ${binding.branch || "main"} / 状态: ${pauseText} / 上次检查: ${syncStatus.lastCheckedAt || "未检查"}`
-      : `尚未连接同步仓库 / 状态: ${pauseText}`,
-  );
-  const strip = document.querySelector("#sync-status-strip");
-  if (strip && latestSyncPlan?.summary) {
-    const s = latestSyncPlan.summary;
-    strip.innerHTML = [
-      { label: "待接收", value: String(s.pendingReceive || 0) },
-      { label: "待发布", value: String(s.pendingPublish || 0) },
-      { label: "需决定", value: String(s.needsDecision || 0) },
-      { label: "仅本机", value: String(s.localOnly || 0) },
-      { label: "失败", value: String(s.failed || 0) },
-    ].map(renderStatusChip).join("");
-  }
-
-  const alertsEl = document.querySelector("#sync-safety-alerts");
-  if (alertsEl) {
-    const alerts = [
-      ...(latestSyncPlan?.anomalies?.alerts || []),
-      ...(syncStatus.recoveryReport || [])
-        .filter((r) => r.decision === "recovery-required")
-        .map((r) => ({ code: "recovery-required", message: `操作 ${r.operationId} 中断待人工核查，已自动暂停同步` })),
-    ];
-    alertsEl.innerHTML = alerts
-      .map((a) => `<div class="queue-item"><strong>安全防御：${escapeHtml(a.code)}</strong><span>${escapeHtml(a.message)}</span></div>`)
-      .join("");
-  }
-
-  const groupsEl = document.querySelector("#sync-plan-groups");
-  if (groupsEl && latestSyncPlan?.groups) {
-    const sections = [
-      { key: "pendingReceive", title: "待接收", selectable: true, role: "recv" },
-      { key: "pendingPublish", title: "待发布", selectable: true, role: "pub" },
-      { key: "needsDecision", title: "需决定（默认不勾选）", selectable: false, role: "dec" },
-      { key: "failed", title: "失败与阻塞", selectable: false, role: "fail" },
-    ];
-    groupsEl.innerHTML = sections
-      .flatMap((sec) =>
-        (latestSyncPlan.groups[sec.key] || []).map((item) => `
-          <div class="restore-row">
-            <div>
-              <strong>${sec.selectable ? `<input type="checkbox" data-sync-role="${sec.role}" value="${escapeHtml(item.resourceId)}" ${item.autoSelectable ? "checked" : ""} /> ` : ""}${escapeHtml(item.logicalName)}</strong>
-              <span>${escapeHtml(sec.title)} / ${escapeHtml(item.action)}</span>
-              <span class="muted">${escapeHtml(item.reason || "")}</span>
-            </div>
-            <span class="status ${sec.key === "failed" ? "danger" : sec.key === "needsDecision" ? "warning" : "ok"}">${escapeHtml(item.action)}</span>
+  host.innerHTML = readiness.checks
+    .map(
+      (check) => `
+        <div class="tool-card">
+          <div>
+            <strong>${escapeHtml(check.label)}</strong>
+            <span>${escapeHtml(formatCheckDetail(check))}</span>
           </div>
-        `),
-      )
-      .join("") || `<div class="empty-state">当前无待同步变更。</div>`;
-  }
-
-  const rpEl = document.querySelector("#sync-restore-points");
-  if (rpEl) {
-    const rps = (syncStatus.restorePoints || []).filter((r) => r.status === "active");
-    rpEl.innerHTML = rps
-      .map((rp) => `
-        <div class="queue-item">
-          <strong>还原点 ${escapeHtml(rp.restorePointId)}</strong>
-          <span>${rp.operationIds.length} 个操作 / ${escapeHtml(rp.createdAt)}</span>
-          <button class="small-button" data-rollback-rp="${escapeHtml(rp.restorePointId)}" type="button">整批还原</button>
+          <div class="card-actions">
+            <span class="status ${statusClass(check.status)}">${statusText(check.status)}</span>
+            <button class="small-button ${check.status !== "ok" ? "primary" : ""}">${actionForCheck(check)}</button>
+          </div>
         </div>
-      `)
+      `,
+    )
+    .join("");
+  setText("#readiness-meta", `${readiness.platform.os} / ${readiness.platform.arch} / ${new Date(readiness.generatedAt).toLocaleString()}`);
+  const strip = document.querySelector("#environment-status-strip");
+  if (strip) {
+    strip.innerHTML = [
+      { label: "支持目标", value: readiness.platform.supportedTargets?.join(" / ") || "windows / macos" },
+      { label: "账号", value: `${readyAccountCount()}/${readiness.accounts.length} 已登录` },
+      { label: "检测项", value: String(readiness.summary.total || 0) },
+    ]
+      .map(renderStatusChip)
       .join("");
   }
+  renderInstallQueue();
 }
 
-function renderRestorePlan() {
-  const host = document.querySelector("#restore-plan-board");
-  if (!host) return;
-  const steps = restorePlan?.steps || [];
-  host.innerHTML = steps.length
-    ? steps
-        .map(
-          (step) => `
-            <div class="restore-row">
-              <div>
-                <strong>${step.label}</strong>
-                <span>${step.category} / ${step.target} / ${step.action}</span>
-                <span class="muted">${step.detail}</span>
-                ${step.destination ? `<span class="muted">目标: ${step.destination}</span>` : ""}
-              </div>
-              <div class="card-actions">
-                <span class="status ${statusClass(step.status)}">${statusText(step.status)}</span>
-                <button class="small-button ${step.requiresConfirmation ? "primary" : ""}">${step.requiresConfirmation ? "人工确认" : "预览"}</button>
-              </div>
-            </div>
-          `,
-        )
-        .join("")
-    : `<div class="empty-state">等待恢复计划。</div>`;
-  document.querySelector("#restore-status-strip").innerHTML = restorePlan
-    ? [
-        { label: "Added", value: String(restorePlan.summary.added || 0) },
-        { label: "Confirm", value: String((restorePlan.summary.conflict || 0) + (restorePlan.summary.manual || 0)) },
-        { label: "Blocked", value: String(restorePlan.summary.blocked || 0) },
-      ]
-        .map(renderStatusChip)
-        .join("")
-    : "";
+function renderInstallQueue() {
+  const queue = document.querySelector("#install-queue");
+  const queueStatus = document.querySelector("#install-queue-status");
+  if (!queue) return;
+  const pending = (deploymentPlan?.steps || []).filter((step) => step.status !== "installed");
+  if (queueStatus) {
+    queueStatus.className = `status ${pending.length ? "warning" : "ok"}`;
+    queueStatus.textContent = pending.length ? `${pending.length} 项待处理` : "已就绪";
+  }
+  queue.innerHTML = pending.length
+    ? pending.map((step) => `<div class="queue-item"><strong>${escapeHtml(step.label)}</strong><span>${escapeHtml(step.detail || step.command || statusText(step.status))}</span></div>`).join("")
+    : `<div class="queue-item"><strong>无阻塞项</strong><span>基础工具已就绪。</span></div>`;
 }
 
 function renderHealth() {
   const health = [
-    { title: "底座", count: deploymentPlan ? `${deploymentPlan.summary.installed}/${deploymentPlan.summary.total}` : "检测中", state: deploymentPlan?.summary.missing || deploymentPlan?.summary.blocked ? "warning" : "ok" },
-    { title: "账号", count: readiness ? `${readyAccountCount()}/${readiness.accounts.length}` : "检测中", state: readiness && readyAccountCount() === readiness.accounts.length ? "ok" : "warning" },
-    { title: "恢复计划", count: restorePlan ? `${restorePlan.summary.added || 0} 自动` : "检测中", state: pendingRestoreCount() ? "warning" : "ok" },
-    { title: "续接", count: continuity ? String(continuity.items.length) : "0", state: continuity?.items?.length ? "ok" : "warning" },
+    { title: "基础工具", count: deploymentPlan ? `${deploymentPlan.summary.installed}/${deploymentPlan.summary.total}` : "检测中", state: deploymentPlan?.summary.missing || deploymentPlan?.summary.blocked ? "warning" : "ok" },
+    { title: "账号信号", count: readiness ? `${readyAccountCount()}/${readiness.accounts.length}` : "检测中", state: readiness && readyAccountCount() === readiness.accounts.length ? "ok" : "warning" },
+    { title: "待处理项", count: restorePlan ? `${pendingRestoreCount()} 项` : "检测中", state: pendingRestoreCount() ? "warning" : "ok" },
+    { title: "任务续接", count: continuity ? `${continuity.items.length} 个` : "0 个", state: continuity?.items?.length ? "ok" : "warning" },
   ];
-  document.querySelector("#health-grid").innerHTML = health
-    .map((item) => `<div class="health-card"><strong>${item.title}</strong><span>${item.count}</span><span class="status ${statusClass(item.state)}">${statusText(item.state)}</span></div>`)
-    .join("");
+  const grid = document.querySelector("#health-grid");
+  if (grid) {
+    grid.innerHTML = health
+      .map((item) => `<div class="health-card"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.count)}</span><span class="status ${statusClass(item.state)}">${statusText(item.state)}</span></div>`)
+      .join("");
+  }
   setText("#health-meta", readiness ? `最后检测 ${new Date(readiness.generatedAt).toLocaleString()}` : "等待首次检测");
-  document.querySelector("#health-status-strip").innerHTML = [
-    { label: "验证", value: restorePlan?.validation?.valid === false ? "存在声明错误" : "声明可解析" },
-    { label: "Warnings", value: String(restorePlan?.validation?.warnings?.length || 0) },
-    { label: "Continuity", value: `${continuity?.items?.length || 0} 个入口` },
-  ]
-    .map(renderStatusChip)
-    .join("");
+  const strip = document.querySelector("#health-status-strip");
+  if (strip) {
+    strip.innerHTML = [
+      { label: "配置状态", value: restorePlan?.validation?.valid === false ? "存在声明错误" : "正常" },
+      { label: "警告", value: String(restorePlan?.validation?.warnings?.length || 0) },
+      { label: "续接入口", value: `${continuity?.items?.length || 0} 个` },
+    ]
+      .map(renderStatusChip)
+      .join("");
+  }
   renderContinuity();
 }
 
@@ -506,23 +485,22 @@ function renderContinuity() {
         .map(
           (item) => `
             <div class="queue-item">
-              <strong>${item.project}</strong>
-              <span>${item.next_action || "查看 handoff 后继续"}</span>
-              <pre class="prompt-preview">${item.prompt}</pre>
+              <strong>${escapeHtml(item.project)}</strong>
+              <span>${escapeHtml(item.next_action || "查看 handoff 后继续")}</span>
+              <pre class="prompt-preview">${escapeHtml(item.prompt)}</pre>
             </div>
           `,
         )
         .join("")
-    : `<div class="queue-item"><strong>暂无续接材料</strong><span>P0 不复制原始 session，只恢复 handoff/checkpoint/plan。</span></div>`;
+    : `<div class="queue-item"><strong>暂无续接材料</strong><span>不复制原始会话，仅基于项目 handoff 文件恢复工作上下文。</span></div>`;
 }
 
 function renderAll() {
   renderPlatformPill();
-  renderOverview();
-  renderEnvironment();
-  renderProfile();
-  renderRestorePlan();
   renderSyncCenter();
+  renderUnifiedInventory();
+  renderSafetyBoundary();
+  renderEnvironment();
   renderHealth();
 }
 
@@ -563,7 +541,7 @@ async function refreshReadiness() {
         syncStatus = await syncRes.json();
       }
     } catch {
-      // Optional during unit tests without A1/A2 mocks.
+      // Optional in unit tests without live A1/A2 mocks.
     }
   } catch (error) {
     readiness = {
@@ -571,12 +549,8 @@ async function refreshReadiness() {
       platform: { os: "unknown", arch: "unknown", supportedTargets: ["windows", "macos"] },
       accounts: [],
       summary: { total: 1, ok: 0, missing: 0, warning: 0, manual: 0, unknown: 1, requiredMissing: 1 },
-      checks: [{ id: "readiness_api", label: "Readiness API", kind: "api", required: true, status: "unknown", error: error.message, suggestion: "确认本地 Agent-Deck server 正在运行" }],
+      checks: [{ id: "readiness_api", label: "Readiness API", kind: "api", required: true, status: "unknown", error: error.message, suggestion: "确认本地 Agent-Deck 服务正在运行" }],
     };
-    deploymentPlan = null;
-    deckProfile = null;
-    restorePlan = null;
-    continuity = null;
   } finally {
     renderAll();
     buttons.forEach((button) => {
@@ -586,7 +560,55 @@ async function refreshReadiness() {
   }
 }
 
+async function postJson(url, payload) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-agent-deck-token": sessionToken(),
+    },
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.message || data.error || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+function seedSelectionFromPlan(plan) {
+  selectedPubIds.clear();
+  selectedRecvIds.clear();
+  for (const item of plan?.groups?.pendingPublish || []) {
+    selectedPubIds.add(item.resourceId);
+  }
+  for (const item of plan?.groups?.pendingReceive || []) {
+    if (item.autoSelectable) selectedRecvIds.add(item.resourceId);
+  }
+}
+
+async function runSyncCheck() {
+  if (!syncStatus?.binding) {
+    setSyncFeedback("请先填写私有 Git 仓库地址或本地裸仓库路径，并点击「连接仓库」。", "warning");
+    return;
+  }
+  try {
+    setSyncFeedback("正在拉取远端清单并执行三方差异检测…", "info");
+    latestSyncPlan = await postJson("/api/sync/check", {});
+    seedSelectionFromPlan(latestSyncPlan);
+    const s = latestSyncPlan.summary || {};
+    setSyncFeedback(
+      `检查完成：待接收 ${s.pendingReceive || 0} / 待发布 ${s.pendingPublish || 0} / 需决定 ${s.needsDecision || 0} / 仅本机 ${s.localOnly || 0} / 失败 ${s.failed || 0}`,
+      latestSyncPlan.anomalies?.blocked ? "danger" : "ok",
+    );
+    await refreshReadiness();
+  } catch (error) {
+    setSyncFeedback(`检查失败：${error.message}`, "danger");
+  }
+}
+
 function setView(viewName) {
+  if (!views[viewName]) return;
   document.querySelectorAll(".nav-item").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === viewName);
   });
@@ -605,203 +627,208 @@ document.querySelectorAll("[data-target-view]").forEach((button) => {
   button.addEventListener("click", () => setView(button.dataset.targetView));
 });
 
-document.querySelector("[data-run-deployment]").addEventListener("click", () => {
-  setView("restore");
-  renderRestorePlan();
+const bind = (selector, event, handler) => {
+  const el = document.querySelector(selector);
+  if (el && el.addEventListener) el.addEventListener(event, handler);
+};
+
+bind("#topbar-sync-check", "click", async () => {
+  setView("sync");
+  await runSyncCheck();
 });
 
-async function postJson(url, payload) {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-agent-deck-token": sessionToken(),
-    },
-    body: JSON.stringify(payload || {}),
-  });
-  const data = await response.json();
-  if (!response.ok) {
-    throw new Error(data.message || data.error || `HTTP ${response.status}`);
+bind("#btn-sync-bind", "click", async () => {
+  const remoteUrl = document.querySelector("#sync-repo-input")?.value?.trim();
+  if (!remoteUrl) {
+    setSyncFeedback("请输入私有 Git 仓库 URL 或本地裸仓库路径。", "warning");
+    return;
   }
-  return data;
-}
+  try {
+    setSyncFeedback("正在连接并验证仓库身份…", "info");
+    const res = await postJson("/api/sync/bind", { remoteUrl });
+    setSyncFeedback(res.remoteEmpty ? "连接成功（空仓库，等待首次发布）。" : "连接成功，点击「立即检查」查看两端差异。", "ok");
+    await refreshReadiness();
+  } catch (error) {
+    setSyncFeedback(`连接失败：${error.message}`, "danger");
+  }
+});
 
-const envSelectEl = document.querySelector("#device-env-select");
-if (envSelectEl && envSelectEl.addEventListener) {
-  envSelectEl.addEventListener("change", async (event) => {
-    try {
-      await postJson("/api/device", { environment: event.target.value });
-      await refreshReadiness();
-    } catch (error) {
-      latestSnapshotResult = `<div class="queue-item"><strong>更新环境失败</strong><span>${escapeHtml(error.message)}</span></div>`;
-      renderUnifiedInventory();
-    }
-  });
-}
+bind("#btn-sync-check", "click", runSyncCheck);
 
-const inventoryListEl = document.querySelector("#inventory-list");
-if (inventoryListEl && inventoryListEl.addEventListener) {
-  inventoryListEl.addEventListener("click", async (event) => {
-    const button = event.target?.closest?.("[data-toggle-share]");
-    if (!button) return;
-    try {
-      const nextScope = button.dataset.nextScope;
-      await postJson("/api/device", {
-        action: "set-policy",
-        resourceId: button.dataset.toggleShare,
-        scope: nextScope,
-        publishAllowed: nextScope === "shared",
-      });
-      latestPreview = null;
-      await refreshReadiness();
-    } catch (error) {
-      latestSnapshotResult = `<div class="queue-item"><strong>策略更新失败</strong><span>${escapeHtml(error.message)}</span></div>`;
-      renderUnifiedInventory();
-    }
-  });
-}
+bind("#sync-plan-groups", "change", (event) => {
+  const target = event.target;
+  if (!target || target.type !== "checkbox") return;
+  const role = target.dataset?.syncRole;
+  const set = role === "pub" ? selectedPubIds : role === "recv" ? selectedRecvIds : null;
+  if (!set) return;
+  if (target.checked) set.add(target.value);
+  else set.delete(target.value);
+});
 
-const previewBtnEl = document.querySelector("#btn-snapshot-preview");
-if (previewBtnEl && previewBtnEl.addEventListener) {
-  previewBtnEl.addEventListener("click", async () => {
-    try {
+bind("#btn-sync-publish", "click", async () => {
+  if (!latestSyncPlan?.planId) {
+    setSyncFeedback("请先点击「立即检查」生成同步计划。", "warning");
+    return;
+  }
+  const ids = [...selectedPubIds];
+  if (ids.length === 0) {
+    setSyncFeedback("当前没有勾选待发布项。请先在「资源与快照」允许共享资源，然后重新检查。", "warning");
+    return;
+  }
+  try {
+    setSyncFeedback(`正在脱敏校验并发布 ${ids.length} 项变更…`, "info");
+    const res = await postJson("/api/sync/publish", { planId: latestSyncPlan.planId, selectedIds: ids });
+    setSyncFeedback(`发布完成：已发布 ${res.publishedCount || 0} 项${res.skipped?.length ? `，跳过 ${res.skipped.length} 项` : ""}。`, "ok");
+    latestSyncPlan = await postJson("/api/sync/check", {});
+    seedSelectionFromPlan(latestSyncPlan);
+    await refreshReadiness();
+  } catch (error) {
+    setSyncFeedback(`发布失败：${error.message}`, "danger");
+  }
+});
+
+bind("#btn-sync-apply", "click", async () => {
+  if (!latestSyncPlan?.planId) {
+    setSyncFeedback("请先点击「立即检查」生成同步计划。", "warning");
+    return;
+  }
+  const ids = [...selectedRecvIds];
+  if (ids.length === 0) {
+    setSyncFeedback("当前没有勾选待接收项。", "warning");
+    return;
+  }
+  try {
+    setSyncFeedback(`正在备份原始文件并安全应用 ${ids.length} 项…`, "info");
+    const res = await postJson("/api/sync/apply", { planId: latestSyncPlan.planId, selectedIds: ids });
+    setSyncFeedback(
+      res.ok
+        ? `应用成功（已生成还原点 ${res.restorePointId || "-"}，可随时整批还原）。`
+        : "部分项目应用未完成或已自动回滚，请查看「备份与还原」。",
+      res.ok ? "ok" : "warning",
+    );
+    latestSyncPlan = await postJson("/api/sync/check", {});
+    seedSelectionFromPlan(latestSyncPlan);
+    await refreshReadiness();
+  } catch (error) {
+    setSyncFeedback(`应用失败：${error.message}`, "danger");
+  }
+});
+
+bind("#btn-sync-pause", "click", async () => {
+  if (!syncStatus?.binding) {
+    setSyncFeedback("尚未连接同步仓库，无需暂停。", "warning");
+    return;
+  }
+  try {
+    const resuming = Boolean(syncStatus?.syncPaused);
+    await postJson(resuming ? "/api/sync/resume" : "/api/sync/pause", {});
+    setSyncFeedback(resuming ? "已恢复同步。" : "已暂停同步。", "ok");
+    await refreshReadiness();
+  } catch (error) {
+    setSyncFeedback(`操作失败：${error.message}`, "danger");
+  }
+});
+
+bind("#sync-restore-points", "click", async (event) => {
+  const button = event.target?.closest?.("[data-rollback-rp]");
+  if (!button) return;
+  try {
+    const res = await postJson("/api/sync/rollback", { restorePointId: button.dataset.rollbackRp });
+    setSyncFeedback(res.ok ? `已整批还原 ${button.dataset.rollbackRp}。` : "部分文件在同步后被手动修改，未强制覆盖。", res.ok ? "ok" : "warning");
+    await refreshReadiness();
+  } catch (error) {
+    setSyncFeedback(`整批还原失败：${error.message}`, "danger");
+  }
+});
+
+bind("#sync-recent-ops", "click", async (event) => {
+  const button = event.target?.closest?.("[data-undo-op]");
+  if (!button) return;
+  try {
+    const res = await postJson("/api/sync/undo", { operationId: button.dataset.undoOp });
+    setSyncFeedback(res.ok ? "已撤销该操作并暂停该资源的双向覆盖。" : res.reason || "撤销未完成。", res.ok ? "ok" : "warning");
+    await refreshReadiness();
+  } catch (error) {
+    setSyncFeedback(`撤销失败：${error.message}`, "danger");
+  }
+});
+
+bind("#device-env-select", "change", async (event) => {
+  try {
+    await postJson("/api/device", { environment: event.target.value });
+    await refreshReadiness();
+  } catch (error) {
+    latestSnapshotResult = `<div class="queue-item"><strong>更新设备标签失败</strong><span>${escapeHtml(error.message)}</span></div>`;
+    renderUnifiedInventory();
+  }
+});
+
+bind("#inventory-list", "click", async (event) => {
+  const button = event.target?.closest?.("[data-toggle-share]");
+  if (!button) return;
+  try {
+    const nextScope = button.dataset.nextScope;
+    await postJson("/api/device", {
+      action: "set-policy",
+      resourceId: button.dataset.toggleShare,
+      scope: nextScope,
+      publishAllowed: nextScope === "shared",
+    });
+    latestPreview = null;
+    await refreshReadiness();
+  } catch (error) {
+    latestSnapshotResult = `<div class="queue-item"><strong>策略更新失败</strong><span>${escapeHtml(error.message)}</span></div>`;
+    renderUnifiedInventory();
+  }
+});
+
+bind("#btn-snapshot-preview", "click", async () => {
+  try {
+    latestPreview = await postJson("/api/snapshots/preview", {});
+    latestSnapshotResult = `<div class="queue-item"><strong>预览就绪 (${escapeHtml(latestPreview.previewId)})</strong><span>可共享 ${latestPreview.shareable.length} 项 / 排除 ${latestPreview.excluded.length} 项 / 阻塞 ${latestPreview.blocked.length} 项 / 需决定 ${latestPreview.needsDecision.length} 项</span></div>`;
+  } catch (error) {
+    latestSnapshotResult = `<div class="queue-item"><strong>预览失败</strong><span>${escapeHtml(error.message)}</span></div>`;
+  }
+  renderUnifiedInventory();
+});
+
+bind("#btn-snapshot-export", "click", async () => {
+  try {
+    if (!latestPreview?.previewId) {
       latestPreview = await postJson("/api/snapshots/preview", {});
-      latestSnapshotResult = `<div class="queue-item"><strong>预览就绪 (${escapeHtml(latestPreview.previewId)})</strong><span>可共享 ${latestPreview.shareable.length} 项 / 排除 ${latestPreview.excluded.length} 项 / 阻塞 ${latestPreview.blocked.length} 项 / 需决定 ${latestPreview.needsDecision.length} 项</span></div>`;
-    } catch (error) {
-      latestSnapshotResult = `<div class="queue-item"><strong>预览失败</strong><span>${escapeHtml(error.message)}</span></div>`;
     }
+    const snapshotName = document.querySelector("#snapshot-name-input")?.value?.trim() || "snapshot-v02";
+    const exported = await postJson("/api/snapshots/export", {
+      previewId: latestPreview.previewId,
+      snapshotName,
+    });
+    latestPreview = null;
+    latestSnapshotResult = `<div class="queue-item"><strong>导出成功：${escapeHtml(exported.snapshotName)}</strong><span>${exported.resourceCount} 项资源，${exported.fileCount} 个对象，${exported.unchanged ? "内容未变（复用快照 ID）" : "已生成新快照"}</span></div>`;
+    await refreshReadiness();
+  } catch (error) {
+    latestSnapshotResult = `<div class="queue-item"><strong>导出失败</strong><span>${escapeHtml(error.message)}</span></div>`;
     renderUnifiedInventory();
-  });
-}
+  }
+});
 
-const exportBtnEl = document.querySelector("#btn-snapshot-export");
-if (exportBtnEl && exportBtnEl.addEventListener) {
-  exportBtnEl.addEventListener("click", async () => {
-    try {
-      if (!latestPreview?.previewId) {
-        latestPreview = await postJson("/api/snapshots/preview", {});
-      }
-      const nameInput = document.querySelector("#snapshot-name-input");
-      const snapshotName = nameInput?.value?.trim() || "snapshot-a1";
-      const exported = await postJson("/api/snapshots/export", {
-        previewId: latestPreview.previewId,
-        snapshotName,
-      });
-      latestPreview = null;
-      latestSnapshotResult = `<div class="queue-item"><strong>导出成功：${escapeHtml(exported.snapshotName)}</strong><span>${exported.resourceCount} 项资源，${exported.fileCount} 个对象，${exported.unchanged ? "内容未变（复用快照 ID）" : "已生成新快照"}</span></div>`;
-      await refreshReadiness();
-    } catch (error) {
-      latestSnapshotResult = `<div class="queue-item"><strong>导出失败</strong><span>${escapeHtml(error.message)}</span></div>`;
-      renderUnifiedInventory();
+bind("#btn-snapshot-compare", "click", async () => {
+  try {
+    const snapshotName = document.querySelector("#snapshot-compare-select")?.value;
+    if (!snapshotName) throw new Error("请先选择一个快照");
+    const cmp = await postJson("/api/snapshots/compare", { snapshotName });
+    if (!cmp.valid) {
+      latestSnapshotResult = `<div class="queue-item"><strong>快照校验失败</strong><span>${escapeHtml((cmp.errors || []).join("；"))}</span></div>`;
+    } else {
+      const s = cmp.summary || {};
+      latestSnapshotResult = `<div class="queue-item"><strong>只读比较结果：${escapeHtml(snapshotName)}</strong><span>新增 ${s.added || 0} / 相同 ${s.same || 0} / 变更 ${s.changed || 0} / 冲突 ${s.conflict || 0} / 阻塞 ${s.blocked || 0} / 仅本机 ${s.excluded || 0}（未写入任何目标文件）</span></div>`;
     }
-  });
-}
+  } catch (error) {
+    latestSnapshotResult = `<div class="queue-item"><strong>比较失败</strong><span>${escapeHtml(error.message)}</span></div>`;
+  }
+  renderUnifiedInventory();
+});
 
-const compareBtnEl = document.querySelector("#btn-snapshot-compare");
-if (compareBtnEl && compareBtnEl.addEventListener) {
-  compareBtnEl.addEventListener("click", async () => {
-    try {
-      const selectEl = document.querySelector("#snapshot-compare-select");
-      const snapshotName = selectEl?.value;
-      if (!snapshotName) throw new Error("请先选择一个快照");
-      const cmp = await postJson("/api/snapshots/compare", { snapshotName });
-      if (!cmp.valid) {
-        latestSnapshotResult = `<div class="queue-item"><strong>快照校验失败</strong><span>${escapeHtml((cmp.errors || []).join("；"))}</span></div>`;
-      } else {
-        const s = cmp.summary || {};
-        latestSnapshotResult = `<div class="queue-item"><strong>只读比较结果：${escapeHtml(snapshotName)}</strong><span>新增 ${s.added || 0} / 相同 ${s.same || 0} / 变更 ${s.changed || 0} / 冲突 ${s.conflict || 0} / 阻塞 ${s.blocked || 0} / 仅本机 ${s.excluded || 0}（未写入任何目标文件）</span></div>`;
-      }
-    } catch (error) {
-      latestSnapshotResult = `<div class="queue-item"><strong>比较失败</strong><span>${escapeHtml(error.message)}</span></div>`;
-    }
-    renderUnifiedInventory();
-  });
-}
-
-function selectedSyncIds(role) {
-  return [...(document.querySelectorAll?.(`[data-sync-role="${role}"]:checked`) || [])].map((el) => el.value);
-}
-
-const syncBindBtn = document.querySelector("#btn-sync-bind");
-if (syncBindBtn && syncBindBtn.addEventListener) {
-  syncBindBtn.addEventListener("click", async () => {
-    try {
-      const remoteUrl = document.querySelector("#sync-repo-input")?.value?.trim();
-      await postJson("/api/sync/bind", { remoteUrl });
-      await refreshReadiness();
-    } catch (error) {
-      setText("#sync-status-meta", `连接失败: ${error.message}`);
-    }
-  });
-}
-
-const syncCheckBtn = document.querySelector("#btn-sync-check");
-if (syncCheckBtn && syncCheckBtn.addEventListener) {
-  syncCheckBtn.addEventListener("click", async () => {
-    try {
-      latestSyncPlan = await postJson("/api/sync/check", {});
-      await refreshReadiness();
-    } catch (error) {
-      setText("#sync-status-meta", `检查失败: ${error.message}`);
-    }
-  });
-}
-
-const syncPubBtn = document.querySelector("#btn-sync-publish");
-if (syncPubBtn && syncPubBtn.addEventListener) {
-  syncPubBtn.addEventListener("click", async () => {
-    if (!latestSyncPlan?.planId) return;
-    try {
-      await postJson("/api/sync/publish", { planId: latestSyncPlan.planId, selectedIds: selectedSyncIds("pub") });
-      latestSyncPlan = await postJson("/api/sync/check", {});
-      await refreshReadiness();
-    } catch (error) {
-      setText("#sync-status-meta", `发布失败: ${error.message}`);
-    }
-  });
-}
-
-const syncApplyBtn = document.querySelector("#btn-sync-apply");
-if (syncApplyBtn && syncApplyBtn.addEventListener) {
-  syncApplyBtn.addEventListener("click", async () => {
-    if (!latestSyncPlan?.planId) return;
-    try {
-      await postJson("/api/sync/apply", { planId: latestSyncPlan.planId, selectedIds: selectedSyncIds("recv") });
-      latestSyncPlan = await postJson("/api/sync/check", {});
-      await refreshReadiness();
-    } catch (error) {
-      setText("#sync-status-meta", `应用失败: ${error.message}`);
-    }
-  });
-}
-
-const syncPauseBtn = document.querySelector("#btn-sync-pause");
-if (syncPauseBtn && syncPauseBtn.addEventListener) {
-  syncPauseBtn.addEventListener("click", async () => {
-    try {
-      await postJson(syncStatus?.syncPaused ? "/api/sync/resume" : "/api/sync/pause", {});
-      await refreshReadiness();
-    } catch (error) {
-      setText("#sync-status-meta", `切换暂停状态失败: ${error.message}`);
-    }
-  });
-}
-
-const syncRpHost = document.querySelector("#sync-restore-points");
-if (syncRpHost && syncRpHost.addEventListener) {
-  syncRpHost.addEventListener("click", async (event) => {
-    const button = event.target?.closest?.("[data-rollback-rp]");
-    if (!button) return;
-    try {
-      await postJson("/api/sync/rollback", { restorePointId: button.dataset.rollbackRp });
-      await refreshReadiness();
-    } catch (error) {
-      setText("#sync-status-meta", `整批还原失败: ${error.message}`);
-    }
-  });
-}
-
-setView("overview");
+setView("sync");
 renderAll();
 refreshReadiness();
 window.setInterval(refreshReadiness, 10000);
