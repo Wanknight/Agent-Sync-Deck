@@ -1,0 +1,14 @@
+{
+  "name": "agent-deck",
+  "version": "0.2.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "description": "Local-first AI Agent workbench inventory, snapshot, and cross-device sync tool.",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node app/server.mjs",
+    "test": "node --test app/*.test.mjs"
+  }
+}
