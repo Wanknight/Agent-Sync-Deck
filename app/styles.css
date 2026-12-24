@@ -855,3 +855,32 @@ button:disabled {
     grid-template-columns: 86px minmax(0, 1fr);
   }
 }
+
+.a1-panel {
+  margin-top: 16px;
+}
+
+.a1-snapshot-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.inline-label {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.compact-select,
+.compact-input {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 13px;
+}

@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { handleApi } from "./server.mjs";
+import { createAgentDeckServer, handleApi } from "./server.mjs";
+import { openStateStore } from "./state-store.mjs";
 
 test("serves deployment plan from readiness data", async () => {
   const payload = await handleApi("/api/deployment-plan", {
@@ -128,6 +129,7 @@ test("imports a deck profile export from an explicit local path before restore p
   writeFileSync(exportPath, JSON.stringify(profileExport), "utf8");
 
   const payload = await handleApi(`/api/deck-profile-import?path=${encodeURIComponent(exportPath)}`, {
+    allowedImportRoots: [root],
     importNow: () => "2026-07-08T01:00:00.000Z",
     destinationMachine: () => "laptop-mac",
   });
@@ -174,9 +176,189 @@ test("imports a UTF-8 BOM deck profile export written by Windows tools", async (
   };
   writeFileSync(exportPath, `\uFEFF${JSON.stringify(profileExport)}`, "utf8");
 
-  const payload = await handleApi(`/api/deck-profile-import?path=${encodeURIComponent(exportPath)}`);
+  const payload = await handleApi(`/api/deck-profile-import?path=${encodeURIComponent(exportPath)}`, {
+    allowedImportRoots: [root],
+  });
 
   assert.equal(payload.statusCode, 200);
   assert.equal(payload.body.valid, true);
   assert.equal(payload.body.profile.profile.name, "Ada Deck");
+});
+
+test("rejects arbitrary import?path= outside allowed directories", async (t) => {
+  const root = join(tmpdir(), `agent-deck-forbid-${Date.now()}`);
+  const allowed = join(root, "allowed");
+  mkdirSync(allowed, { recursive: true });
+  const secretPath = join(root, "outside.json");
+  writeFileSync(secretPath, "{}", "utf8");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const payload = await handleApi(`/api/deck-profile-import?path=${encodeURIComponent(secretPath)}`, {
+    allowedImportRoots: [allowed],
+  });
+  assert.equal(payload.statusCode, 403);
+  assert.equal(payload.body.error, "import_path_forbidden");
+});
+
+test("enforces loopback binding, origin check, session token, stale preview rejection, and zero-write compare", async (t) => {
+  const root = join(tmpdir(), `agent-deck-a1-api-${Date.now()}`);
+  const homeA = join(root, "home-a");
+  const homeB = join(root, "home-b");
+  const appData = join(root, "appdata");
+  const snapshotsRoot = join(appData, "snapshots");
+  mkdirSync(join(homeA, ".codex", "skills", "clean-skill"), { recursive: true });
+  mkdirSync(join(homeB, ".codex"), { recursive: true });
+  writeFileSync(join(homeA, ".codex", "skills", "clean-skill", "SKILL.md"), "# Clean\r\nSafe text.\r\n", "utf8");
+  writeFileSync(join(homeA, ".codex", "AGENTS.md"), "OPENAI_API_KEY=sk-1234567890abcdefghijklmnop\n", "utf8");
+  const bRule = join(homeB, ".codex", "AGENTS.md");
+  writeFileSync(bRule, "# B Rules\nKeep intact.\n", "utf8");
+
+  const store = openStateStore({ dbPath: join(appData, "state.db"), environment: "company" });
+  const context = {
+    appDataDir: appData,
+    snapshotsRoot,
+    stateStore: store,
+    allowedImportRoots: [snapshotsRoot],
+    sessionToken: "test-secret-token-123",
+    previews: new Map(),
+    lastManifest: null,
+  };
+  const server = createAgentDeckServer({
+    context,
+    services: { inventoryOptions: { homeDir: homeA, platform: "win32" } },
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const addr = server.address();
+  assert.equal(addr.address, "127.0.0.1");
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  // Reject missing token
+  const noTok = await fetch(`${base}/api/device`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ environment: "home" }),
+  });
+  assert.equal(noTok.status, 403);
+
+  // Reject cross-origin even with token
+  const badOrigin = await fetch(`${base}/api/device`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: "https://evil.example",
+      "x-agent-deck-token": "test-secret-token-123",
+    },
+    body: JSON.stringify({ environment: "home" }),
+  });
+  assert.equal(badOrigin.status, 403);
+
+  // Token works, inventory hides secrets
+  const invRes = await fetch(`${base}/api/inventory`);
+  assert.equal(invRes.status, 200);
+  const inv = await invRes.json();
+  assert.doesNotMatch(JSON.stringify(inv), /sk-1234567890/);
+  const skill = inv.resources.find((r) => r.logicalName === "clean-skill");
+  const rule = inv.resources.find((r) => r.logicalName === "codex-global-rules");
+  assert.ok(skill && rule);
+  assert.equal(skill.scope, "local");
+
+  // Approve both for sharing; rule must be blocked by secret scan!
+  for (const r of [skill, rule]) {
+    const res = await fetch(`${base}/api/device`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-agent-deck-token": "test-secret-token-123",
+      },
+      body: JSON.stringify({
+        action: "set-policy",
+        resourceId: r.resourceId,
+        scope: "shared",
+        publishAllowed: true,
+      }),
+    });
+    assert.equal(res.status, 200);
+  }
+
+  const previewRes = await fetch(`${base}/api/snapshots/preview`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-agent-deck-token": "test-secret-token-123",
+    },
+    body: "{}",
+  });
+  const preview = await previewRes.json();
+  assert.equal(preview.shareable.length, 1);
+  assert.equal(preview.blocked.length, 1);
+  assert.doesNotMatch(JSON.stringify(preview), /sk-1234567890/);
+
+  // Export succeeds
+  const exportRes = await fetch(`${base}/api/snapshots/export`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-agent-deck-token": "test-secret-token-123",
+    },
+    body: JSON.stringify({ previewId: preview.previewId, snapshotName: "snap-a1" }),
+  });
+  assert.equal(exportRes.status, 200);
+  const exported = await exportRes.json();
+  assert.equal(exported.resourceCount, 1);
+
+  // Stale preview detection
+  const preview2 = await (
+    await fetch(`${base}/api/snapshots/preview`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-agent-deck-token": "test-secret-token-123",
+      },
+      body: "{}",
+    })
+  ).json();
+  await fetch(`${base}/api/device`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-agent-deck-token": "test-secret-token-123",
+    },
+    body: JSON.stringify({
+      action: "set-policy",
+      resourceId: skill.resourceId,
+      scope: "local",
+      publishAllowed: false,
+      denyOverride: true,
+    }),
+  });
+  const staleRes = await fetch(`${base}/api/snapshots/export`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-agent-deck-token": "test-secret-token-123",
+    },
+    body: JSON.stringify({ previewId: preview2.previewId, snapshotName: "snap-stale" }),
+  });
+  assert.equal(staleRes.status, 409);
+
+  // Compare on machine B after deleting source homeA
+  rmSync(homeA, { recursive: true, force: true });
+  const cmpRes = await handleApi("/api/snapshots/compare", {
+    context,
+    method: "POST",
+    headers: { "x-agent-deck-token": "test-secret-token-123" },
+    body: { snapshotName: "snap-a1" },
+    inventoryOptions: { homeDir: homeB, platform: "darwin" },
+  });
+  assert.equal(cmpRes.statusCode, 200);
+  assert.equal(cmpRes.body.valid, true);
+  assert.equal(cmpRes.body.groups.added.length, 1);
+  assert.equal(cmpRes.body.groups.added[0].logicalName, "clean-skill");
+  assert.equal(readFileSync(bRule, "utf8"), "# B Rules\nKeep intact.\n");
 });

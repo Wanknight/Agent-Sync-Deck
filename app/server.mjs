@@ -1,6 +1,16 @@
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  createReadStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { createServer } from "node:http";
-import { dirname, extname, join, normalize } from "node:path";
+import { dirname, extname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createDeploymentPlan } from "./deployment.mjs";
@@ -11,10 +21,16 @@ import {
   importDeckProfile,
   scanDeckProfile,
 } from "./deck-profile.mjs";
+import { compareSnapshotWithLocal } from "./diff.mjs";
+import { scanUnifiedInventory } from "./inventory.mjs";
+import { projectResourceForSharing } from "./policy.mjs";
 import { getReadiness } from "./readiness.mjs";
+import { exportSnapshot, importSnapshot, previewSnapshot } from "./snapshot.mjs";
+import { openStateStore, resolveDefaultAppDataDir } from "./state-store.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT || 4173);
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
 
 const types = {
   ".html": "text/html; charset=utf-8",
@@ -24,17 +40,21 @@ const types = {
   ".svg": "image/svg+xml",
 };
 
-function resolvePath(url) {
-  const parsed = new URL(url, `http://localhost:${port}`);
+function resolveStaticPath(url) {
+  const parsed = new URL(url, `http://127.0.0.1:${port}`);
   const requested = decodeURIComponent(parsed.pathname === "/" ? "/index.html" : parsed.pathname);
   const normalized = normalize(requested).replace(/^(\.\.[/\\])+/, "");
-  return join(root, normalized);
+  const full = resolve(root, normalized.replace(/^[/\\]+/, ""));
+  const rel = relative(root, full);
+  if (rel.startsWith("..") || isAbsolute(rel)) return null;
+  return full;
 }
 
 function sendJson(response, statusCode, payload) {
   response.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
   });
   response.end(JSON.stringify(payload, null, 2));
 }
@@ -43,57 +63,233 @@ function parseJsonFileContent(content) {
   return JSON.parse(String(content).replace(/^\uFEFF/, ""));
 }
 
+function apiError(statusCode, error, message, { resourceId = null, nextStep = "Review the request and try again." } = {}) {
+  return {
+    statusCode,
+    body: { error, message, resourceId, nextStep },
+  };
+}
+
+function isPathInsideRoot(candidatePath, allowedRoot) {
+  const resolvedCandidate = resolve(candidatePath);
+  const resolvedRoot = resolve(allowedRoot);
+  const rel = relative(resolvedRoot, resolvedCandidate);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function resolveAllowedFilePath(requestedPath, allowedRoots = []) {
+  if (!requestedPath || typeof requestedPath !== "string") {
+    return { ok: false, reason: "Missing import file path." };
+  }
+  const resolvedPath = resolve(requestedPath);
+  if (!allowedRoots.length) {
+    return { ok: false, reason: "No allowed import directories are configured." };
+  }
+  const matchedRoot = allowedRoots.find((allowedRoot) => isPathInsideRoot(resolvedPath, allowedRoot));
+  if (!matchedRoot) {
+    return { ok: false, reason: "Import path is outside allowed directories." };
+  }
+  if (!existsSync(resolvedPath)) {
+    return { ok: false, reason: "Import file does not exist." };
+  }
+  const stat = lstatSync(resolvedPath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    return { ok: false, reason: "Import target must be a regular file (symlinks are forbidden)." };
+  }
+  const realFile = realpathSync(resolvedPath);
+  const realRoot = realpathSync(matchedRoot);
+  if (!isPathInsideRoot(realFile, realRoot)) {
+    return { ok: false, reason: "Resolved import path escapes the allowed directory." };
+  }
+  return { ok: true, filePath: realFile };
+}
+
+function sanitizeSafeSegment(name) {
+  const text = String(name || "").trim();
+  if (!text || text.length > 80) return null;
+  if (!/^[A-Za-z0-9._-]+$/.test(text) || text === "." || text === ".." || text.includes("..")) return null;
+  return text;
+}
+
+function isLoopbackOrigin(origin) {
+  if (!origin) return true; // Direct same-origin/CLI requests without Origin header still require session token.
+  try {
+    const parsed = new URL(origin);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function tokensMatch(expected, actual) {
+  if (!expected || !actual || typeof expected !== "string" || typeof actual !== "string") return false;
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function sanitizeInventoryResource(resource, projection) {
+  return {
+    resourceId: resource.resourceId,
+    kind: resource.kind,
+    logicalName: resource.logicalName,
+    scope: projection.policy.scope,
+    bindings: resource.bindings,
+    desired: resource.desired,
+    sharedDigest: resource.sharedDigest,
+    contentRef: resource.contentRef,
+    driftStatus: resource.driftStatus,
+    status: resource.status,
+    shareable: projection.shareable,
+    projectionStatus: projection.status,
+    reasonCodes: projection.reasonCodes,
+    excludedReasons: projection.excludedReasons,
+    pendingScripts: resource.pendingScripts || [],
+    blockCode: resource.blockCode || null,
+    blockReason: resource.blockReason || null,
+    fileCount: (resource.files || []).length,
+    findings: projection.findings,
+    observations: (resource.observations || []).map((obs) => ({
+      clientId: obs.clientId,
+      localFileDigest: obs.localFileDigest,
+      status: obs.status,
+      missing: obs.missing,
+      observedAt: obs.observedAt,
+    })),
+  };
+}
+
+function readRequestJson(request) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    let total = 0;
+    const chunks = [];
+    request.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > MAX_JSON_BODY_BYTES) {
+        rejectPromise(Object.assign(new Error("Request body too large."), { statusCode: 413, code: "payload_too_large" }));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      if (chunks.length === 0) {
+        resolvePromise({});
+        return;
+      }
+      try {
+        resolvePromise(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        rejectPromise(Object.assign(new Error("Invalid JSON request body."), { statusCode: 400, code: "invalid_json" }));
+      }
+    });
+    request.on("error", rejectPromise);
+  });
+}
+
+function createRuntimeContext(options = {}) {
+  const appDataDir = options.appDataDir || resolveDefaultAppDataDir(options);
+  const snapshotsRoot = options.snapshotsRoot || join(appDataDir, "snapshots");
+  const stateStore = options.stateStore || openStateStore({ dbPath: join(appDataDir, "state.db"), ...options });
+  const allowedImportRoots = options.allowedImportRoots || [snapshotsRoot];
+  const sessionToken = options.sessionToken || randomBytes(24).toString("hex");
+  const previews = new Map();
+  let lastManifest = null;
+  return {
+    appDataDir,
+    snapshotsRoot,
+    stateStore,
+    allowedImportRoots,
+    sessionToken,
+    previews,
+    get lastManifest() {
+      return lastManifest;
+    },
+    set lastManifest(value) {
+      lastManifest = value;
+    },
+  };
+}
+
 export async function handleApi(route, services = {}) {
   const parsedRoute =
     route instanceof URL
       ? route
-      : new URL(String(route || "/"), `http://localhost:${port}`);
+      : new URL(String(route || "/"), `http://127.0.0.1:${port}`);
   const pathname = parsedRoute.pathname;
+  const method = String(services.method || "GET").toUpperCase();
+  const body = services.body || {};
+  const headers = services.headers || {};
+
   const readReadiness = services.getReadiness || getReadiness;
   const readDeckProfile = services.scanDeckProfile || scanDeckProfile;
   const readImportedDeckProfileFile = services.readImportedDeckProfileFile || ((path) => readFileSync(path, "utf8"));
-  const readImportedDeckProfile =
-    services.readImportedDeckProfile ||
-    (() => {
-      const importPath = parsedRoute.searchParams.get("path");
-      if (importPath) {
-        return parseJsonFileContent(readImportedDeckProfileFile(importPath));
-      }
-      return createDeckProfileExport(readDeckProfile());
-    });
+  const readUnifiedInventory =
+    services.scanUnifiedInventory ||
+    ((overrides) => scanUnifiedInventory(overrides));
+  const context = services.context || null;
+  const allowedImportRoots = services.allowedImportRoots ?? context?.allowedImportRoots ?? [];
+
+  // Enforce loopback origin + session token on all mutating API routes when a sessionToken is active.
+  const isWriteRoute = method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+  if (isWriteRoute && context?.sessionToken) {
+    const origin = headers.origin || headers.Origin || "";
+    if (!isLoopbackOrigin(origin)) {
+      return apiError(403, "invalid_origin", "Cross-origin write request rejected.", {
+        nextStep: "Send requests from the local Agent-Deck UI on 127.0.0.1.",
+      });
+    }
+    const providedToken = headers["x-agent-deck-token"] || headers["X-Agent-Deck-Token"] || "";
+    if (!tokensMatch(context.sessionToken, String(providedToken))) {
+      return apiError(403, "invalid_session_token", "Missing or invalid session token.", {
+        nextStep: "Reload the local Agent-Deck page to obtain a fresh session token.",
+      });
+    }
+  }
+
+  // --- Existing P0 read-only routes (kept intact for regression compatibility) ---
   if (pathname === "/api/readiness") {
-    return {
-      statusCode: 200,
-      body: await readReadiness(),
-    };
+    return { statusCode: 200, body: await readReadiness() };
   }
 
   if (pathname === "/api/deployment-plan") {
     const readiness = await readReadiness();
-    return {
-      statusCode: 200,
-      body: createDeploymentPlan(readiness),
-    };
+    return { statusCode: 200, body: createDeploymentPlan(readiness) };
   }
 
   if (pathname === "/api/deck-profile") {
-    return {
-      statusCode: 200,
-      body: readDeckProfile(),
-    };
+    return { statusCode: 200, body: readDeckProfile() };
   }
 
   if (pathname === "/api/deck-profile-export") {
-    return {
-      statusCode: 200,
-      body: createDeckProfileExport(readDeckProfile(), { transport: "local-folder" }),
-    };
+    return { statusCode: 200, body: createDeckProfileExport(readDeckProfile(), { transport: "local-folder" }) };
   }
 
   if (pathname === "/api/deck-profile-import") {
+    let importedPayload;
+    if (services.readImportedDeckProfile) {
+      importedPayload = services.readImportedDeckProfile();
+    } else {
+      const importPath = parsedRoute.searchParams.get("path");
+      if (importPath) {
+        const checked = resolveAllowedFilePath(importPath, allowedImportRoots);
+        if (!checked.ok) {
+          return apiError(403, "import_path_forbidden", checked.reason, {
+            nextStep: "Choose a profile JSON file inside an allowed Agent-Deck import directory.",
+          });
+        }
+        importedPayload = parseJsonFileContent(readImportedDeckProfileFile(checked.filePath));
+      } else {
+        importedPayload = createDeckProfileExport(readDeckProfile());
+      }
+    }
     return {
       statusCode: 200,
-      body: importDeckProfile(readImportedDeckProfile(), {
+      body: importDeckProfile(importedPayload, {
         importedAt: services.importNow?.(),
         destinationMachine: services.destinationMachine?.(),
       }),
@@ -103,10 +299,7 @@ export async function handleApi(route, services = {}) {
   if (pathname === "/api/restore-plan") {
     const readiness = await readReadiness();
     const profile = readDeckProfile();
-    return {
-      statusCode: 200,
-      body: createRestorePlan(profile, readiness),
-    };
+    return { statusCode: 200, body: createRestorePlan(profile, readiness) };
   }
 
   if (pathname === "/api/continuity") {
@@ -123,49 +316,334 @@ export async function handleApi(route, services = {}) {
     };
   }
 
+  // --- A1 unified inventory & snapshot routes ---
+  if (pathname === "/api/inventory" && method === "GET") {
+    if (!context) {
+      return apiError(503, "state_store_unavailable", "Local state store is not initialized.");
+    }
+    const device = context.stateStore.getDevice();
+    const knownResources = context.stateStore.listResources();
+    const policies = context.stateStore.listPolicies();
+    const scanned = readUnifiedInventory({
+      knownResources,
+      ...(services.inventoryOptions || {}),
+    });
+
+    const clientFilter = parsedRoute.searchParams.get("client");
+    const kindFilter = parsedRoute.searchParams.get("kind");
+    const scopeFilter = parsedRoute.searchParams.get("scope");
+
+    const items = scanned.resources
+      .map((resource) => {
+        const projection = projectResourceForSharing(resource, policies, {
+          environment: device?.environment || "home",
+        });
+        return sanitizeInventoryResource(resource, projection);
+      })
+      .filter((item) => (!clientFilter ? true : item.bindings.includes(clientFilter)))
+      .filter((item) => (!kindFilter ? true : item.kind === kindFilter))
+      .filter((item) => (!scopeFilter ? true : item.scope === scopeFilter));
+
+    return {
+      statusCode: 200,
+      body: {
+        scannedAt: scanned.scannedAt,
+        device,
+        storeReadOnly: context.stateStore.readOnly,
+        syncPaused: context.stateStore.syncPaused,
+        completeness: scanned.completeness,
+        supportedKinds: scanned.supportedKinds,
+        diagnostics: scanned.diagnostics,
+        snapshotsAvailable: existsSync(context.snapshotsRoot)
+          ? readdirSync(context.snapshotsRoot, { withFileTypes: true })
+              .filter((entry) => entry.isDirectory())
+              .map((entry) => entry.name)
+              .sort()
+          : [],
+        summary: {
+          total: items.length,
+          shareable: items.filter((i) => i.shareable).length,
+          localOnly: items.filter((i) => i.projectionStatus === "local-only").length,
+          blocked: items.filter((i) => i.projectionStatus === "blocked").length,
+          needsDecision: items.filter((i) => i.projectionStatus === "needs-decision").length,
+          excluded: items.filter((i) => i.projectionStatus === "excluded").length,
+        },
+        resources: items,
+      },
+    };
+  }
+
+  if (pathname === "/api/device" && method === "POST") {
+    if (!context) {
+      return apiError(503, "state_store_unavailable", "Local state store is not initialized.");
+    }
+    if (context.stateStore.readOnly) {
+      return apiError(423, "state_store_read_only", context.stateStore.error || "State store is read-only.", {
+        nextStep: "Restore database backup or upgrade Agent-Deck before making changes.",
+      });
+    }
+    if (body.action === "set-policy") {
+      if (!body.resourceId || typeof body.resourceId !== "string") {
+        return apiError(400, "invalid_resource_id", "resourceId is required.", {
+          nextStep: "Select a valid resource from the inventory list.",
+        });
+      }
+      const nextScope = body.scope === "shared" ? "shared" : "local";
+      const policy = context.stateStore.upsertPolicy({
+        resourceId: body.resourceId,
+        fieldPath: "*",
+        scope: nextScope,
+        publishAllowed: Boolean(body.publishAllowed && nextScope === "shared" && !body.denyOverride),
+        autoPublish: false, // A1 never enables auto-publish.
+        denyOverride: Boolean(body.denyOverride),
+        policyVersion: String(Date.now()),
+      });
+      return { statusCode: 200, body: { ok: true, policy } };
+    }
+
+    if (body.environment) {
+      if (!["company", "home", "custom"].includes(body.environment)) {
+        return apiError(400, "invalid_environment", "environment must be company, home, or custom.", {
+          nextStep: "Choose company or home for this device label.",
+        });
+      }
+      const device = context.stateStore.updateDeviceEnvironment(body.environment);
+      return { statusCode: 200, body: { ok: true, device } };
+    }
+
+    return apiError(400, "invalid_request", "Provide environment or action=set-policy.");
+  }
+
+  if (pathname === "/api/snapshots/preview" && method === "POST") {
+    if (!context) {
+      return apiError(503, "state_store_unavailable", "Local state store is not initialized.");
+    }
+    const device = context.stateStore.getDevice();
+    const knownResources = context.stateStore.listResources();
+    const policies = context.stateStore.listPolicies();
+    const scanned = readUnifiedInventory({
+      knownResources,
+      ...(services.inventoryOptions || {}),
+    });
+    const preview = previewSnapshot({
+      resources: scanned.resources,
+      policies,
+      device: device || {},
+    });
+    const previewId = `prv-${randomUUID().slice(0, 12)}`;
+    context.previews.set(previewId, {
+      inputDigest: preview.inputDigest,
+      createdAt: preview.generatedAt,
+    });
+    return {
+      statusCode: 200,
+      body: {
+        previewId,
+        ...preview,
+      },
+    };
+  }
+
+  if (pathname === "/api/snapshots/export" && method === "POST") {
+    if (!context) {
+      return apiError(503, "state_store_unavailable", "Local state store is not initialized.");
+    }
+    const previewEntry = context.previews.get(body.previewId);
+    if (!previewEntry) {
+      return apiError(404, "preview_not_found", "Snapshot previewId was not found or expired.", {
+        nextStep: "Run a new snapshot preview before exporting.",
+      });
+    }
+    const safeName = sanitizeSafeSegment(body.snapshotName);
+    if (!safeName) {
+      return apiError(400, "invalid_snapshot_name", "snapshotName must be a simple folder name without path separators.", {
+        nextStep: "Use letters, digits, hyphens, underscores, or dots (e.g. snapshot-2026-12-25).",
+      });
+    }
+    const targetRoot = body.handleId
+      ? context.stateStore.getDirectoryHandle(body.handleId)?.rootPath
+      : context.snapshotsRoot;
+    if (!targetRoot) {
+      return apiError(403, "invalid_handle", "Export directory handle is not registered.", {
+        nextStep: "Register a target directory handle or omit handleId to use the default snapshot directory.",
+      });
+    }
+
+    const device = context.stateStore.getDevice();
+    const knownResources = context.stateStore.listResources();
+    const policies = context.stateStore.listPolicies();
+    const scanned = readUnifiedInventory({
+      knownResources,
+      ...(services.inventoryOptions || {}),
+    });
+    const currentPreview = previewSnapshot({
+      resources: scanned.resources,
+      policies,
+      device: device || {},
+    });
+    if (currentPreview.inputDigest !== previewEntry.inputDigest) {
+      context.previews.delete(body.previewId);
+      return apiError(409, "preview_stale", "Local resources or policies changed after preview.", {
+        nextStep: "Re-run snapshot preview to review updated items before exporting.",
+      });
+    }
+
+    const targetDir = join(targetRoot, safeName);
+    if (existsSync(targetDir) && readdirSync(targetDir).length > 0) {
+      return apiError(409, "export_target_exists", "Target snapshot folder already exists; overwriting old archives is forbidden.", {
+        nextStep: "Choose a new snapshot name.",
+      });
+    }
+
+    const exported = exportSnapshot({
+      resources: scanned.resources,
+      policies,
+      targetDir,
+      profileId: "default",
+      scopeId: "global",
+      previousManifest: context.lastManifest,
+      device: device || {},
+    });
+    context.lastManifest = exported.manifest;
+    context.previews.delete(body.previewId);
+    return {
+      statusCode: 200,
+      body: {
+        ok: true,
+        snapshotName: safeName,
+        snapshotId: exported.manifest.snapshotId,
+        contentDigest: exported.manifest.contentDigest,
+        unchanged: exported.unchanged,
+        fileCount: exported.fileCount,
+        totalBytes: exported.totalBytes,
+        resourceCount: exported.manifest.resources.length,
+      },
+    };
+  }
+
+  if (pathname === "/api/snapshots/compare" && method === "POST") {
+    if (!context) {
+      return apiError(503, "state_store_unavailable", "Local state store is not initialized.");
+    }
+    const safeName = sanitizeSafeSegment(body.snapshotName);
+    if (!safeName) {
+      return apiError(400, "invalid_snapshot_name", "snapshotName must be a simple folder name without path separators.", {
+        nextStep: "Select a snapshot inside the allowed snapshot directory.",
+      });
+    }
+    const baseRoot = body.handleId
+      ? context.stateStore.getDirectoryHandle(body.handleId)?.rootPath
+      : context.snapshotsRoot;
+    if (!baseRoot) {
+      return apiError(403, "invalid_handle", "Import directory handle is not registered.", {
+        nextStep: "Choose a snapshot inside an allowed directory.",
+      });
+    }
+    const snapshotDir = join(baseRoot, safeName);
+    if (!isPathInsideRoot(snapshotDir, baseRoot)) {
+      return apiError(403, "import_path_forbidden", "Snapshot path escapes the allowed directory.");
+    }
+
+    const imported = importSnapshot(snapshotDir);
+    const knownResources = context.stateStore.listResources();
+    const scanned = readUnifiedInventory({
+      knownResources,
+      ...(services.inventoryOptions || {}),
+    });
+    const comparison = compareSnapshotWithLocal({
+      snapshot: imported,
+      localResources: scanned.resources,
+      baselines: [],
+    });
+
+    return {
+      statusCode: 200,
+      body: {
+        snapshotName: safeName,
+        valid: imported.valid,
+        legacyPreviewOnly: imported.legacyPreviewOnly,
+        errors: imported.errors,
+        ...comparison,
+      },
+    };
+  }
+
   return null;
 }
 
-export function createAgentDeckServer() {
-  return createServer(async (request, response) => {
-  const parsed = new URL(request.url || "/", `http://localhost:${port}`);
-  if (parsed.pathname.startsWith("/api/")) {
-    try {
-      const apiResponse = await handleApi(parsed);
-      if (!apiResponse) {
-        sendJson(response, 404, {
-          error: "api_not_found",
-          message: `${parsed.pathname} is not a supported API route.`,
+export function createAgentDeckServer(options = {}) {
+  const context = options.context || createRuntimeContext(options);
+  mkdirSync(context.snapshotsRoot, { recursive: true });
+
+  const server = createServer(async (request, response) => {
+    const parsed = new URL(request.url || "/", `http://127.0.0.1:${port}`);
+    if (parsed.pathname.startsWith("/api/")) {
+      try {
+        const method = String(request.method || "GET").toUpperCase();
+        const body = method === "POST" || method === "PUT" || method === "PATCH"
+          ? await readRequestJson(request)
+          : {};
+        const apiResponse = await handleApi(parsed, {
+          ...options.services,
+          context,
+          method,
+          body,
+          headers: request.headers,
         });
-        return;
+        if (!apiResponse) {
+          sendJson(response, 404, {
+            error: "api_not_found",
+            message: `${parsed.pathname} is not a supported API route.`,
+          });
+          return;
+        }
+        sendJson(response, apiResponse.statusCode, apiResponse.body);
+      } catch (error) {
+        const statusCode = error?.statusCode || 500;
+        sendJson(response, statusCode, {
+          error: error?.code || "api_request_failed",
+          message: error instanceof Error ? error.message : String(error),
+        });
       }
-      sendJson(response, apiResponse.statusCode, apiResponse.body);
-    } catch (error) {
-      sendJson(response, 500, {
-        error: "api_request_failed",
-        message: error instanceof Error ? error.message : String(error),
-      });
+      return;
     }
-    return;
-  }
 
-  const filePath = resolvePath(request.url || "/");
-  if (!existsSync(filePath) || !statSync(filePath).isFile()) {
-    response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
-    response.end("Not found");
-    return;
-  }
+    const filePath = resolveStaticPath(request.url || "/");
+    if (!filePath || !existsSync(filePath) || !statSync(filePath).isFile()) {
+      response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      response.end("Not found");
+      return;
+    }
 
-  response.writeHead(200, {
-    "content-type": types[extname(filePath)] || "application/octet-stream",
-    "cache-control": "no-store",
+    if (extname(filePath) === ".html") {
+      const html = readFileSync(filePath, "utf8").replace(
+        "</head>",
+        `  <meta name="agent-deck-token" content="${context.sessionToken}" />\n  </head>`,
+      );
+      response.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      response.end(html);
+      return;
+    }
+
+    response.writeHead(200, {
+      "content-type": types[extname(filePath)] || "application/octet-stream",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    createReadStream(filePath).pipe(response);
   });
-  createReadStream(filePath).pipe(response);
-  });
+
+  server.context = context;
+  return server;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  createAgentDeckServer().listen(port, () => {
-    console.log(`Agent-Deck UI running at http://localhost:${port}`);
+if (process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])) {
+  const server = createAgentDeckServer();
+  server.listen(port, "127.0.0.1", () => {
+    console.log(`Agent-Deck UI running at http://127.0.0.1:${port}`);
   });
 }

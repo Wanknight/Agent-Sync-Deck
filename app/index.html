@@ -230,6 +230,35 @@
             <div class="status-strip" id="profile-status-strip"></div>
             <div class="deck-profile-grid" id="deck-profile-grid"></div>
           </div>
+
+          <div class="panel a1-panel">
+            <div class="panel-header">
+              <div>
+                <h2>A1 统一资源与快照</h2>
+                <p>选择设备环境标签与共享范围，预览脱敏内容、导出快照或在只读模式下比较差异。</p>
+              </div>
+              <div class="card-actions">
+                <label class="inline-label" for="device-env-select">设备环境</label>
+                <select id="device-env-select" class="compact-select">
+                  <option value="company">公司电脑 (company)</option>
+                  <option value="home">家庭电脑 (home)</option>
+                </select>
+                <button class="secondary-button" id="btn-snapshot-preview" type="button">共享预览</button>
+              </div>
+            </div>
+            <div class="meta-line" id="inventory-meta">等待读取统一资源清单</div>
+            <div class="status-strip" id="inventory-status-strip"></div>
+            <div class="restore-plan-board" id="inventory-list"></div>
+            <div class="a1-snapshot-bar">
+              <input id="snapshot-name-input" class="compact-input" type="text" value="snapshot-a1" placeholder="新快照名称（仅字母数字._-）" />
+              <button class="primary-button" id="btn-snapshot-export" type="button">导出新快照</button>
+              <select id="snapshot-compare-select" class="compact-select">
+                <option value="">选择已有快照比较</option>
+              </select>
+              <button class="secondary-button" id="btn-snapshot-compare" type="button">只读比较</button>
+            </div>
+            <div class="compact-list" id="snapshot-result-panel"></div>
+          </div>
         </section>
 
         <section class="view" id="restore">

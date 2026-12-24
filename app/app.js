@@ -26,6 +26,21 @@ let deploymentPlan = null;
 let deckProfile = null;
 let restorePlan = null;
 let continuity = null;
+let unifiedInventory = null;
+let latestPreview = null;
+let latestSnapshotResult = null;
+
+function sessionToken() {
+  return document.querySelector?.('meta[name="agent-deck-token"]')?.content || "";
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
 
 const stateLabels = {
   ok: "已就绪",
@@ -274,6 +289,76 @@ function renderProfile() {
   ]
     .map(renderStatusChip)
     .join("");
+  renderUnifiedInventory();
+}
+
+function renderUnifiedInventory() {
+  const listHost = document.querySelector("#inventory-list");
+  if (!listHost) return;
+  const summary = unifiedInventory?.summary;
+  const resources = unifiedInventory?.resources || [];
+  const envSelect = document.querySelector("#device-env-select");
+  if (envSelect && unifiedInventory?.device?.environment) {
+    envSelect.value = unifiedInventory.device.environment;
+  }
+  const metaText = unifiedInventory?.device
+    ? `设备 ID: ${unifiedInventory.device.deviceId} / 标签: ${unifiedInventory.device.environment} / 扫描完整性: ${unifiedInventory.completeness || "complete"}`
+    : "等待读取统一资源清单";
+  setText("#inventory-meta", metaText);
+
+  const strip = document.querySelector("#inventory-status-strip");
+  if (strip) {
+    strip.innerHTML = summary
+      ? [
+          { label: "总计", value: String(summary.total || 0) },
+          { label: "可共享", value: String(summary.shareable || 0) },
+          { label: "仅本机", value: String(summary.localOnly || 0) },
+          { label: "需决定", value: String(summary.needsDecision || 0) },
+          { label: "被阻塞", value: String(summary.blocked || 0) },
+        ]
+          .map(renderStatusChip)
+          .join("")
+      : "";
+  }
+
+  listHost.innerHTML = resources.length
+    ? resources
+        .map((item) => {
+          const isShared = item.scope === "shared";
+          const status = item.shareable ? "ok" : item.projectionStatus === "blocked" ? "failed" : "warning";
+          const label = item.shareable ? "可共享" : item.projectionStatus === "local-only" ? "仅本机" : item.projectionStatus === "needs-decision" ? "需决定" : item.projectionStatus === "blocked" ? "被阻塞" : "已排除";
+          const reason = (item.excludedReasons || []).join("；") || `${item.fileCount || 0} 个文件`;
+          return `
+            <div class="restore-row">
+              <div>
+                <strong>${escapeHtml(item.logicalName)}</strong>
+                <span>${escapeHtml(item.kind)} / 绑定: ${escapeHtml((item.bindings || []).join(", "))}</span>
+                <span class="muted">${escapeHtml(reason)}</span>
+              </div>
+              <div class="card-actions">
+                <span class="status ${statusClass(status)}">${label}</span>
+                <button class="small-button ${isShared ? "" : "primary"}" data-toggle-share="${escapeHtml(item.resourceId)}" data-next-scope="${isShared ? "local" : "shared"}" type="button">${isShared ? "转为仅本机" : "允许共享"}</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("")
+    : `<div class="empty-state">未发现 Skills 或全局规则资源。</div>`;
+
+  const compareSelect = document.querySelector("#snapshot-compare-select");
+  if (compareSelect && Array.isArray(unifiedInventory?.snapshotsAvailable)) {
+    const currentVal = compareSelect.value;
+    compareSelect.innerHTML = `<option value="">选择已有快照比较</option>` +
+      unifiedInventory.snapshotsAvailable
+        .map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)
+        .join("");
+    if (currentVal) compareSelect.value = currentVal;
+  }
+
+  const resultPanel = document.querySelector("#snapshot-result-panel");
+  if (resultPanel && latestSnapshotResult) {
+    resultPanel.innerHTML = latestSnapshotResult;
+  }
 }
 
 function renderRestorePlan() {
@@ -383,6 +468,17 @@ async function refreshReadiness() {
     deckProfile = await profileResponse.json();
     restorePlan = await restoreResponse.json();
     continuity = await continuityResponse.json();
+    try {
+      const invRes = await fetch("/api/inventory", { cache: "no-store" });
+      if (invRes && invRes.ok) {
+        const invData = await invRes.json();
+        if (invData && Array.isArray(invData.resources)) {
+          unifiedInventory = invData;
+        }
+      }
+    } catch {
+      // Optional during unit tests without A1 inventory mock.
+    }
   } catch (error) {
     readiness = {
       generatedAt: new Date().toISOString(),
@@ -427,6 +523,114 @@ document.querySelector("[data-run-deployment]").addEventListener("click", () => 
   setView("restore");
   renderRestorePlan();
 });
+
+async function postJson(url, payload) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-agent-deck-token": sessionToken(),
+    },
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.message || data.error || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+const envSelectEl = document.querySelector("#device-env-select");
+if (envSelectEl && envSelectEl.addEventListener) {
+  envSelectEl.addEventListener("change", async (event) => {
+    try {
+      await postJson("/api/device", { environment: event.target.value });
+      await refreshReadiness();
+    } catch (error) {
+      latestSnapshotResult = `<div class="queue-item"><strong>更新环境失败</strong><span>${escapeHtml(error.message)}</span></div>`;
+      renderUnifiedInventory();
+    }
+  });
+}
+
+const inventoryListEl = document.querySelector("#inventory-list");
+if (inventoryListEl && inventoryListEl.addEventListener) {
+  inventoryListEl.addEventListener("click", async (event) => {
+    const button = event.target?.closest?.("[data-toggle-share]");
+    if (!button) return;
+    try {
+      const nextScope = button.dataset.nextScope;
+      await postJson("/api/device", {
+        action: "set-policy",
+        resourceId: button.dataset.toggleShare,
+        scope: nextScope,
+        publishAllowed: nextScope === "shared",
+      });
+      latestPreview = null;
+      await refreshReadiness();
+    } catch (error) {
+      latestSnapshotResult = `<div class="queue-item"><strong>策略更新失败</strong><span>${escapeHtml(error.message)}</span></div>`;
+      renderUnifiedInventory();
+    }
+  });
+}
+
+const previewBtnEl = document.querySelector("#btn-snapshot-preview");
+if (previewBtnEl && previewBtnEl.addEventListener) {
+  previewBtnEl.addEventListener("click", async () => {
+    try {
+      latestPreview = await postJson("/api/snapshots/preview", {});
+      latestSnapshotResult = `<div class="queue-item"><strong>预览就绪 (${escapeHtml(latestPreview.previewId)})</strong><span>可共享 ${latestPreview.shareable.length} 项 / 排除 ${latestPreview.excluded.length} 项 / 阻塞 ${latestPreview.blocked.length} 项 / 需决定 ${latestPreview.needsDecision.length} 项</span></div>`;
+    } catch (error) {
+      latestSnapshotResult = `<div class="queue-item"><strong>预览失败</strong><span>${escapeHtml(error.message)}</span></div>`;
+    }
+    renderUnifiedInventory();
+  });
+}
+
+const exportBtnEl = document.querySelector("#btn-snapshot-export");
+if (exportBtnEl && exportBtnEl.addEventListener) {
+  exportBtnEl.addEventListener("click", async () => {
+    try {
+      if (!latestPreview?.previewId) {
+        latestPreview = await postJson("/api/snapshots/preview", {});
+      }
+      const nameInput = document.querySelector("#snapshot-name-input");
+      const snapshotName = nameInput?.value?.trim() || "snapshot-a1";
+      const exported = await postJson("/api/snapshots/export", {
+        previewId: latestPreview.previewId,
+        snapshotName,
+      });
+      latestPreview = null;
+      latestSnapshotResult = `<div class="queue-item"><strong>导出成功：${escapeHtml(exported.snapshotName)}</strong><span>${exported.resourceCount} 项资源，${exported.fileCount} 个对象，${exported.unchanged ? "内容未变（复用快照 ID）" : "已生成新快照"}</span></div>`;
+      await refreshReadiness();
+    } catch (error) {
+      latestSnapshotResult = `<div class="queue-item"><strong>导出失败</strong><span>${escapeHtml(error.message)}</span></div>`;
+      renderUnifiedInventory();
+    }
+  });
+}
+
+const compareBtnEl = document.querySelector("#btn-snapshot-compare");
+if (compareBtnEl && compareBtnEl.addEventListener) {
+  compareBtnEl.addEventListener("click", async () => {
+    try {
+      const selectEl = document.querySelector("#snapshot-compare-select");
+      const snapshotName = selectEl?.value;
+      if (!snapshotName) throw new Error("请先选择一个快照");
+      const cmp = await postJson("/api/snapshots/compare", { snapshotName });
+      if (!cmp.valid) {
+        latestSnapshotResult = `<div class="queue-item"><strong>快照校验失败</strong><span>${escapeHtml((cmp.errors || []).join("；"))}</span></div>`;
+      } else {
+        const s = cmp.summary || {};
+        latestSnapshotResult = `<div class="queue-item"><strong>只读比较结果：${escapeHtml(snapshotName)}</strong><span>新增 ${s.added || 0} / 相同 ${s.same || 0} / 变更 ${s.changed || 0} / 冲突 ${s.conflict || 0} / 阻塞 ${s.blocked || 0} / 仅本机 ${s.excluded || 0}（未写入任何目标文件）</span></div>`;
+      }
+    } catch (error) {
+      latestSnapshotResult = `<div class="queue-item"><strong>比较失败</strong><span>${escapeHtml(error.message)}</span></div>`;
+    }
+    renderUnifiedInventory();
+  });
+}
 
 setView("overview");
 renderAll();
