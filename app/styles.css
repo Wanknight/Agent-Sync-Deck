@@ -959,6 +959,28 @@ button:disabled {
   resize: vertical;
 }
 
+.auto-summary-card {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px dashed var(--line);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.cont-manual-details {
+  margin-top: 12px;
+}
+
+.cont-manual-details > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  user-select: none;
+}
+
 @media (max-width: 1100px) {
   .sync-metrics,
   .cont-form-grid {

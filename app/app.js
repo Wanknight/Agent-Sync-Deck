@@ -37,7 +37,8 @@ let syncStatus = null;
 let latestSyncPlan = null;
 let contProjects = [];
 let contBundles = { checkpoints: [], workspaceRestorePoints: [] };
-let contFeedbackText = "提示：选择项目后填写当前任务进度即可保存；工作快照不会提交到项目 Git 历史。";
+let contAutoSummary = null;
+let contFeedbackText = "提示：直接选项目点「一键自动生成并保存」即可；敏感未跟踪文件会自动跳过，不会导致整包失败。";
 let contFeedbackTone = "info";
 let syncFeedbackText = "提示：首次使用请先连接一个空的私有测试 Git 仓库，然后在「资源与快照」里把需要同步的 Skill 或规则标记为「允许共享」。";
 let syncFeedbackTone = "info";
@@ -198,6 +199,11 @@ function renderContinuityWorkspace() {
     if (prev && contProjects.some((p) => p.localPath === prev)) {
       sel.value = prev;
     }
+  }
+
+  const autoCard = document.querySelector("#cont-auto-summary");
+  if (autoCard && contAutoSummary) {
+    autoCard.innerHTML = `<strong>自动总结预览：</strong>${escapeHtml(contAutoSummary.title)}<br/><span class="muted">进度：${escapeHtml(contAutoSummary.progress)} ｜ 下一步：${escapeHtml(contAutoSummary.nextAction)}</span>`;
   }
 
   const fb = document.querySelector("#cont-feedback");
@@ -746,6 +752,22 @@ bind("#topbar-sync-check", "click", async () => {
   await pullContinuityBundles();
 });
 
+async function loadAutoSummary(repoPath) {
+  if (!repoPath) return;
+  try {
+    const res = await fetch(`/api/continuity/auto-summary?repoPath=${encodeURIComponent(repoPath)}`, { cache: "no-store" });
+    if (res && res.ok) {
+      const data = await res.json();
+      if (data?.summary) {
+        contAutoSummary = data.summary;
+        renderContinuityWorkspace();
+      }
+    }
+  } catch {
+    // Ignore transient fetch errors.
+  }
+}
+
 async function refreshContinuityProjects() {
   try {
     const res = await fetch("/api/continuity/projects", { cache: "no-store" });
@@ -754,11 +776,17 @@ async function refreshContinuityProjects() {
       contProjects = data.projects || [];
       setContFeedback(`已扫描到 ${contProjects.length} 个 Git 项目。`, "ok");
       renderContinuityWorkspace();
+      const firstPath = document.querySelector("#cont-project-select")?.value;
+      if (firstPath) await loadAutoSummary(firstPath);
     }
   } catch (error) {
     setContFeedback(`扫描项目失败：${error.message}`, "danger");
   }
 }
+
+bind("#cont-project-select", "change", async (event) => {
+  await loadAutoSummary(event.target?.value);
+});
 
 async function pullContinuityBundles() {
   try {
@@ -781,7 +809,7 @@ async function pullContinuityBundles() {
 bind("#btn-cont-refresh-projects", "click", refreshContinuityProjects);
 bind("#btn-cont-pull", "click", pullContinuityBundles);
 
-bind("#btn-cont-save", "click", async () => {
+async function saveContinuity(includeWorkspaceSnapshot) {
   const repoPath = document.querySelector("#cont-project-select")?.value;
   if (!repoPath) {
     setContFeedback("请先选择一个 Git 项目。", "warning");
@@ -795,22 +823,48 @@ bind("#btn-cont-save", "click", async () => {
     nextAction: document.querySelector("#cont-next")?.value?.trim() || "",
     decisions: document.querySelector("#cont-decisions")?.value || "",
     blockers: document.querySelector("#cont-blockers")?.value || "",
-    includeWorkspaceSnapshot: Boolean(document.querySelector("#cont-include-ws")?.checked),
+    includeWorkspaceSnapshot,
     publishToRemote: Boolean(document.querySelector("#cont-publish-remote")?.checked),
   };
   try {
-    setContFeedback("正在脱敏检查、打包进度与工作快照…", "info");
-    const res = await postJson("/api/continuity/save", payload);
+    setContFeedback("正在自动生成总结、脱敏检测并保存续接包…", "info");
+    const response = await fetch("/api/continuity/save", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-agent-deck-token": sessionToken(),
+      },
+      body: JSON.stringify(payload),
+    });
+    const res = await response.json();
+    if (!response.ok) {
+      const details = (res.findings || [])
+        .slice(0, 5)
+        .map((f) => `${f.fieldPath}:${f.line}（${f.hint}）`)
+        .join("、");
+      setContFeedback(
+        `${res.message || res.error}${details ? ` ｜ 命中位置：${details}` : ""}。可点「仅保存任务进度（跳过快照）」先保存进度。`,
+        "danger",
+      );
+      return;
+    }
     const snapMsg = res.snapshotSummary
       ? `（快照 ${res.snapshotSummary.snapshotId}：暂存 ${res.snapshotSummary.stagedCount} / 未暂存 ${res.snapshotSummary.unstagedCount} / 新文件 ${res.snapshotSummary.untrackedCount}）`
+      : "（仅保存任务进度）";
+    const skippedSens = res.snapshotSummary?.skippedSensitiveFiles || [];
+    const skipMsg = skippedSens.length
+      ? `，已自动跳过 ${skippedSens.length} 个敏感新文件：${skippedSens.slice(0, 3).map((s) => s.relPath).join("、")}`
       : "";
     const pubMsg = res.publishResult?.ok ? "，已推送到私有同步仓库" : "";
-    setContFeedback(`保存成功${snapMsg}${pubMsg}。`, "ok");
+    setContFeedback(`保存成功${snapMsg}${skipMsg}${pubMsg}。`, "ok");
     await refreshReadiness();
   } catch (error) {
-    setContFeedback(`保存被拦截或失败：${error.message}`, "danger");
+    setContFeedback(`保存失败：${error.message}`, "danger");
   }
-});
+}
+
+bind("#btn-cont-save", "click", () => saveContinuity(Boolean(document.querySelector("#cont-include-ws")?.checked)));
+bind("#btn-cont-save-cp-only", "click", () => saveContinuity(false));
 
 bind("#cont-bundle-list", "click", async (event) => {
   const copyBtn = event.target?.closest?.("[data-cont-copy-prompt]");

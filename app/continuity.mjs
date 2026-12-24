@@ -26,11 +26,15 @@ const EXCLUDED_UNTRACKED_SEGMENTS = new Set([
   "__pycache__",
   ".venv",
   "venv",
+  "site-packages",
   ".next",
   "coverage",
+  ".pytest_cache",
+  ".mypy_cache",
 ]);
 
-const EXCLUDED_FILE_REGEX = /(?:^|\/)(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|keystore|jks|db|sqlite|sqlite3|log|zip|tar|gz|png|jpg|jpeg|webp|gif|exe|dll|so|dylib|bin))$/i;
+const EXCLUDED_VENV_SEGMENT_REGEX = /(?:^|[_-])(?:venv|virtualenv)$/i;
+const EXCLUDED_FILE_REGEX = /(?:^|\/)(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|keystore|jks|db|sqlite|sqlite3|log|zip|tar|gz|png|jpg|jpeg|webp|gif|exe|dll|so|dylib|bin|pyc|pyo|pyd))$/i;
 const MAX_UNTRACKED_FILE_BYTES = 512 * 1024;
 const MAX_TOTAL_SNAPSHOT_BYTES = 10 * 1024 * 1024;
 
@@ -58,7 +62,13 @@ export function isExcludedWorkspacePath(relPath) {
   const normalized = String(relPath || "").replace(/\\/g, "/");
   if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized)) return true;
   const segments = normalized.split("/");
-  if (segments.some((s) => !s || s === "." || s === ".." || EXCLUDED_UNTRACKED_SEGMENTS.has(s))) return true;
+  if (
+    segments.some(
+      (s) => !s || s === "." || s === ".." || EXCLUDED_UNTRACKED_SEGMENTS.has(s) || EXCLUDED_VENV_SEGMENT_REGEX.test(s),
+    )
+  ) {
+    return true;
+  }
   if (EXCLUDED_FILE_REGEX.test(normalized)) return true;
   return false;
 }
@@ -86,20 +96,25 @@ export async function inspectGitProject(repoPath, { gitRunner = runGit } = {}) {
   let stagedCount = 0;
   let unstagedCount = 0;
   let untrackedCount = 0;
+  let excludedUntrackedCount = 0;
   const untrackedFiles = [];
   const modifiedFiles = [];
 
   for (const line of lines) {
     const x = line[0];
     const y = line[1];
-    const rawFile = line.slice(3).trim().replace(/^"(.*)"$/, "$1");
+    const rawFile = line.slice(3).trim().replace(/^"(.*)"$/, "$1").replace(/\\/g, "/");
     if (x === "?" && y === "?") {
+      if (isExcludedWorkspacePath(rawFile)) {
+        excludedUntrackedCount += 1;
+        continue;
+      }
       untrackedCount += 1;
-      untrackedFiles.push(rawFile.replace(/\\/g, "/"));
+      untrackedFiles.push(rawFile);
     } else {
       if (x !== " " && x !== "?") stagedCount += 1;
       if (y !== " " && y !== "?") unstagedCount += 1;
-      modifiedFiles.push(rawFile.replace(/\\/g, "/"));
+      modifiedFiles.push(rawFile);
     }
   }
 
@@ -110,10 +125,11 @@ export async function inspectGitProject(repoPath, { gitRunner = runGit } = {}) {
     repoUrl: repoUrl || null,
     branch: branchRes.ok ? branchRes.stdout.trim() : "unknown",
     headSha: headRes.ok ? headRes.stdout.trim() : null,
-    dirtyCount: lines.length,
+    dirtyCount: stagedCount + unstagedCount + untrackedCount,
     stagedCount,
     unstagedCount,
     untrackedCount,
+    excludedUntrackedCount,
     untrackedFiles: untrackedFiles.sort(),
     modifiedFiles: [...new Set(modifiedFiles)].sort(),
   };
@@ -210,8 +226,12 @@ export async function captureWorkspaceSnapshot({
       }
       const fileFindings = scanSensitiveContent(norm.canonicalText, { fieldPath: relPath });
       if (fileFindings.some((f) => f.severity === "block")) {
-        findings.push(...fileFindings);
-        untrackedSkipped.push({ relPath, reason: "sensitive-content-blocked" });
+        // Safely skip sensitive untracked files instead of failing the entire workspace snapshot!
+        untrackedSkipped.push({
+          relPath,
+          reason: "sensitive-content-skipped",
+          findings: fileFindings.filter((f) => f.severity === "block"),
+        });
         continue;
       }
       totalBytes += norm.size;
@@ -229,7 +249,7 @@ export async function captureWorkspaceSnapshot({
     return {
       ok: false,
       error: "sensitive_content_blocked",
-      message: "Potential secret or internal address detected in workspace diff or untracked files.",
+      message: "已跟踪的改动（diff）中检测到疑似密钥或内网地址，已阻止上传。",
       findings: blockingFindings,
       project: info,
       untrackedSkipped,
@@ -269,6 +289,75 @@ export async function captureWorkspaceSnapshot({
       untrackedFiles: untrackedIncluded,
     },
     warnings: findings.filter((f) => f.severity !== "block"),
+  };
+}
+
+export async function autoSummarizeProject(repoPath, { gitRunner = runGit } = {}) {
+  const info = await inspectGitProject(repoPath, { gitRunner });
+  if (!info) return null;
+
+  const [logRes, statRes] = await Promise.all([
+    gitRunner(["log", "-n", "3", "--pretty=format:%h %s"], { cwd: info.localPath, keepAutocrlf: true }),
+    gitRunner(["diff", "--shortstat"], { cwd: info.localPath, keepAutocrlf: true }),
+  ]);
+  const recentCommits = logRes.ok && logRes.stdout ? logRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+  const diffStat = statRes.ok ? statRes.stdout.trim() : "";
+
+  const latestSubject = recentCommits[0]?.replace(/^[a-f0-9]+\s+/, "") || "";
+  const allTouched = [...info.modifiedFiles, ...info.untrackedFiles.slice(0, 30)];
+  const topDirs = [...new Set(allTouched.map((p) => (p.includes("/") ? p.split("/")[0] : p)))].slice(0, 4);
+
+  // Extract handoff hint if project already has .agent-deck/handoffs/*.md
+  let handoffNext = "";
+  const handoffDir = join(info.localPath, ".agent-deck", "handoffs");
+  if (existsSync(handoffDir)) {
+    try {
+      const mdFiles = readdirSync(handoffDir).filter((f) => f.endsWith(".md")).sort();
+      if (mdFiles.length) {
+        const text = readFileSync(join(handoffDir, mdFiles[mdFiles.length - 1]), "utf8");
+        const nextMatch = text.split(/\r?\n/).find((l) => /^next\s*:/i.test(l));
+        if (nextMatch) handoffNext = nextMatch.replace(/^next\s*:\s*/i, "").trim();
+      }
+    } catch {
+      // Ignore unreadable handoff directory.
+    }
+  }
+
+  const title = info.dirtyCount > 0
+    ? `${info.projectName} · ${info.branch}（${info.dirtyCount} 项未提交改动）`
+    : latestSubject
+      ? `${info.projectName} · ${latestSubject}`
+      : `${info.projectName} · ${info.branch} 检查点`;
+
+  const goal = latestSubject
+    ? `基于最近提交「${latestSubject}」继续推进 ${info.branch} 分支。`
+    : `保存 ${info.projectName}（${info.branch}）当前工作进度。`;
+
+  const progressParts = [];
+  if (info.stagedCount || info.unstagedCount || info.untrackedCount) {
+    progressParts.push(`暂存 ${info.stagedCount} / 未暂存 ${info.unstagedCount} / 新增文本 ${info.untrackedCount}`);
+  } else {
+    progressParts.push("工作区干净，与 HEAD 一致");
+  }
+  if (diffStat) progressParts.push(diffStat);
+  if (topDirs.length) progressParts.push(`涉及目录/文件：${topDirs.join("、")}`);
+  if (recentCommits.length) progressParts.push(`最近提交：${recentCommits.join("；")}`);
+
+  const nextAction = handoffNext
+    || (allTouched.length
+      ? `核对并继续处理 ${allTouched.slice(0, 5).join("、")}${allTouched.length > 5 ? ` 等 ${allTouched.length} 个文件` : ""}，完成后运行测试。`
+      : "从当前 HEAD 继续下一项任务。");
+
+  return {
+    project: info,
+    title,
+    goal,
+    progress: progressParts.join("；"),
+    decisions: recentCommits.length ? [`当前基于分支 ${info.branch}（${(info.headSha || "").slice(0, 8)}）`] : [],
+    blockers: [],
+    nextAction,
+    filesTouched: allTouched.slice(0, 50),
+    recentCommits,
   };
 }
 

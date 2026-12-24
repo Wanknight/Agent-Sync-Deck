@@ -78,27 +78,35 @@
               <button class="secondary-button" id="btn-cont-refresh-projects" type="button">重新扫描项目</button>
             </div>
 
-            <div class="cont-form-grid">
-              <input id="cont-title" class="compact-input" type="text" placeholder="任务标题（例如：重构登录会话验证）" />
-              <input id="cont-goal" class="compact-input" type="text" placeholder="任务目标" />
-              <input id="cont-progress" class="compact-input" type="text" placeholder="当前进度（做到哪一步了）" />
-              <input id="cont-next" class="compact-input" type="text" placeholder="下一步行动（回家打开直接做什么）" />
-              <textarea id="cont-decisions" class="compact-textarea" rows="2" placeholder="关键决策与理由（每行一条）"></textarea>
-              <textarea id="cont-blockers" class="compact-textarea" rows="2" placeholder="当前阻塞项（每行一条，可选）"></textarea>
+            <div class="auto-summary-card" id="cont-auto-summary">
+              <strong>自动总结预览：</strong>选择项目后自动读取最近提交、改动统计与待处理文件，无需手动填写。
             </div>
 
             <div class="sync-action-row">
-              <label class="inline-label"><input type="checkbox" id="cont-include-ws" checked /> 同时打包未提交工作快照（staged/unstaged + 文本新文件）</label>
-              <label class="inline-label"><input type="checkbox" id="cont-publish-remote" checked /> 同时推送到已连接的私有同步仓库</label>
+              <label class="inline-label"><input type="checkbox" id="cont-include-ws" checked /> 同时打包未提交工作快照（自动排除 venv / node_modules / .env / 含敏感信息的新文件）</label>
+              <label class="inline-label"><input type="checkbox" id="cont-publish-remote" checked /> 同时推送到私有同步仓库</label>
             </div>
 
             <div class="sync-action-row">
-              <button class="primary-button" id="btn-cont-save" type="button">一键保存并生成续接包</button>
+              <button class="primary-button" id="btn-cont-save" type="button">一键自动生成并保存</button>
+              <button class="secondary-button" id="btn-cont-save-cp-only" type="button">仅保存任务进度（跳过快照）</button>
               <button class="secondary-button" data-target-view="sync" type="button">去配置同步仓库</button>
             </div>
 
+            <details class="cont-manual-details">
+              <summary>可选：手动补充或修改自动总结内容</summary>
+              <div class="cont-form-grid">
+                <input id="cont-title" class="compact-input" type="text" placeholder="留空则自动生成任务标题" />
+                <input id="cont-goal" class="compact-input" type="text" placeholder="留空则自动从最近提交提取目标" />
+                <input id="cont-progress" class="compact-input" type="text" placeholder="留空则自动汇总改动统计" />
+                <input id="cont-next" class="compact-input" type="text" placeholder="留空则自动推导下一步" />
+                <textarea id="cont-decisions" class="compact-textarea" rows="2" placeholder="关键决策与理由（每行一条，可选）"></textarea>
+                <textarea id="cont-blockers" class="compact-textarea" rows="2" placeholder="当前阻塞项（每行一条，可选）"></textarea>
+              </div>
+            </details>
+
             <div class="sync-feedback" id="cont-feedback" role="status" aria-live="polite">
-              提示：选择项目后填写当前任务进度即可保存；工作快照不会提交到项目 Git 历史。
+              提示：直接选项目点「一键自动生成并保存」即可；敏感未跟踪文件会自动跳过，不会导致整包失败。
             </div>
           </div>
 

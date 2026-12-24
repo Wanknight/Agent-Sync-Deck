@@ -30,6 +30,7 @@ import { openStateStore, resolveDefaultAppDataDir } from "./state-store.mjs";
 import { createSyncService } from "./sync-service.mjs";
 import {
   applyWorkspaceRestore,
+  autoSummarizeProject,
   captureWorkspaceSnapshot,
   createCheckpointPayload,
   discoverWorkspaceProjects,
@@ -671,11 +672,20 @@ export async function handleApi(route, services = {}) {
       };
     }
 
+    if (pathname === "/api/continuity/auto-summary" && method === "GET") {
+      const repoPath = String(parsedRoute.searchParams.get("repoPath") || "").trim();
+      if (!repoPath) return apiError(400, "missing_repo_path", "请选择一个项目仓库。");
+      const summary = await autoSummarizeProject(repoPath);
+      if (!summary) return apiError(400, "not_git_repo", "所选目录不是 Git 仓库。");
+      return { statusCode: 200, body: { ok: true, summary } };
+    }
+
     if (pathname === "/api/continuity/save" && method === "POST") {
       const repoPath = String(body.repoPath || "").trim();
       if (!repoPath) return apiError(400, "missing_repo_path", "请选择一个项目仓库。");
-      const project = await inspectGitProject(repoPath);
-      if (!project) return apiError(400, "not_git_repo", "所选目录不是 Git 仓库。");
+      const autoSummary = await autoSummarizeProject(repoPath);
+      if (!autoSummary) return apiError(400, "not_git_repo", "所选目录不是 Git 仓库。");
+      const project = autoSummary.project;
 
       let snapshot = null;
       if (body.includeWorkspaceSnapshot !== false) {
@@ -690,16 +700,19 @@ export async function handleApi(route, services = {}) {
       }
 
       const device = context.stateStore.getDevice();
+      const manualDecisions = String(body.decisions || "").trim();
+      const manualBlockers = String(body.blockers || "").trim();
       const cpRes = createCheckpointPayload({
         project,
         taskId: body.taskId || null,
-        title: body.title,
+        title: String(body.title || "").trim() || autoSummary.title,
         status: body.status || "in_progress",
-        goal: body.goal,
-        progress: body.progress,
-        decisions: body.decisions,
-        blockers: body.blockers,
-        nextAction: body.nextAction,
+        goal: String(body.goal || "").trim() || autoSummary.goal,
+        progress: String(body.progress || "").trim() || autoSummary.progress,
+        decisions: manualDecisions ? manualDecisions : autoSummary.decisions,
+        blockers: manualBlockers ? manualBlockers : autoSummary.blockers,
+        nextAction: String(body.nextAction || "").trim() || autoSummary.nextAction,
+        filesTouched: autoSummary.filesTouched,
         workspaceSnapshotId: snapshot?.snapshotId || null,
         sourceDeviceId: device?.deviceId || null,
       });
@@ -734,6 +747,10 @@ export async function handleApi(route, services = {}) {
         }
       }
 
+      const skippedSensitiveFiles = snapshot
+        ? snapshot.untrackedSkipped.filter((s) => s.reason === "sensitive-content-skipped")
+        : [];
+
       return {
         statusCode: 200,
         body: {
@@ -746,6 +763,7 @@ export async function handleApi(route, services = {}) {
                 unstagedCount: snapshot.unstagedCount,
                 untrackedCount: snapshot.untrackedCount,
                 skippedCount: snapshot.untrackedSkipped.length,
+                skippedSensitiveFiles,
                 totalBytes: snapshot.totalBytes,
               }
             : null,

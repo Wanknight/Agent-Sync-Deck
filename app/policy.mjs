@@ -17,11 +17,19 @@ const INTERNAL_ADDRESS_PATTERNS = [
   {
     code: "internal-address-detected",
     label: "Private IPv4 address",
-    regex: /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g,
+    severity: "block",
+    regex: /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/g,
+  },
+  {
+    code: "loopback-address-warning",
+    label: "Loopback address",
+    severity: "warning",
+    regex: /\b127\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g,
   },
   {
     code: "internal-address-detected",
     label: "Internal hostname",
+    severity: "block",
     regex: /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:internal|corp|lan|local)\b/gi,
   },
 ];
@@ -49,7 +57,7 @@ function collectMatches(text, patterns, fieldPath) {
       if (pattern.regex.test(line)) {
         findings.push({
           code: pattern.code,
-          severity: pattern.code === "absolute-path-detected" ? "warning" : "block",
+          severity: pattern.severity || (pattern.code === "absolute-path-detected" ? "warning" : "block"),
           fieldPath,
           line: i + 1,
           hint: pattern.label,
