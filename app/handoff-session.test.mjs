@@ -76,6 +76,43 @@ test("extracts and redacts local Codex and Claude session drafts strictly for ma
   assert.equal(extractLatestSessionDraft(join(root, "other-repo"), { homeDir: fakeHome }), null);
 });
 
+test("extracts and redacts local Antigravity transcript.jsonl strictly matching workspace path", (t) => {
+  const root = makeTempDir("anti-digest");
+  const fakeHome = join(root, "home");
+  const repo = join(root, "work", "anti-app");
+  const logsDir = join(fakeHome, ".gemini", "antigravity", "brain", "conv-1", ".system_generated", "logs");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(logsDir, { recursive: true });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const transcript = [
+    JSON.stringify({
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      content: `Active Workspaces:\n- ${repo}\n帮我补齐同步回滚，token=ghp_123456789012345678901234567890123456`,
+    }),
+    JSON.stringify({
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      content: "已完成回滚函数和单测，下一步接入界面按钮。",
+      thinking: "private reasoning should be ignored",
+    }),
+  ].join("\n");
+  writeFileSync(join(logsDir, "transcript.jsonl"), transcript, "utf8");
+
+  const draft = extractLatestSessionDraft(repo, { homeDir: fakeHome });
+  assert.ok(draft);
+  assert.equal(draft.source, "antigravity-session");
+  assert.match(draft.goalDraft, /补齐同步回滚/);
+  assert.match(draft.goalDraft, /\[已脱敏\]/);
+  assert.doesNotMatch(draft.goalDraft, /ghp_1234567890/);
+  assert.match(draft.progressDraft, /回滚函数和单测/);
+  assert.doesNotMatch(draft.progressDraft, /private reasoning/);
+  assert.equal(draft.redactedCount, 1);
+
+  assert.equal(extractLatestSessionDraft(join(root, "work", "different-app"), { homeDir: fakeHome }), null);
+});
+
 test("autoSummarizeProject prioritizes handoff and session draft even with zero git commits", async (t) => {
   const root = makeTempDir("autosum-src");
   const fakeHome = join(root, "home");

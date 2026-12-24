@@ -218,6 +218,145 @@ function parseClaudeSession(fileInfo, targetNormPath) {
   };
 }
 
+function countPathBoundaryMatches(text, normPath) {
+  const escaped = normPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`${escaped}(?:/|\\\\|\"|'|$|\\s)`, "gi");
+  const matches = text.match(re);
+  return matches ? matches.length : 0;
+}
+
+function parseAntigravitySession(fileInfo, targetNormPath) {
+  const head = readSlice(fileInfo.path, 0, Math.min(HEAD_READ_BYTES, fileInfo.size));
+  const headLines = head.split(/\r?\n/).filter(Boolean);
+  let matched = false;
+
+  // 1. Explicit Active Workspaces block in a USER_INPUT record
+  for (const line of headLines.slice(0, 5)) {
+    try {
+      const obj = JSON.parse(line);
+      if (obj.type === "USER_INPUT" && typeof obj.content === "string" && /Active Workspaces:/i.test(obj.content)) {
+        const wsBlock = obj.content.match(/Active Workspaces:\s*([\s\S]{0,600}?)(?:Command Working Directory|Files relating|$)/i)?.[1] || "";
+        const wsNorm = wsBlock.replace(/\\\\/g, "/").replace(/\\/g, "/").toLowerCase();
+        if (wsNorm.includes(targetNormPath)) {
+          matched = true;
+        } else {
+          return null;
+        }
+        break;
+      }
+    } catch {
+      // Ignore partial line.
+    }
+  }
+
+  // 2. Otherwise inspect ONLY PLANNER_RESPONSE tool_calls (ignore GENERIC directory listings!)
+  //    and match only if targetNormPath is the dominant repo referenced by the conversation.
+  if (!matched) {
+    const repoCounts = new Map();
+    const fullScan = fileInfo.size <= 1024 * 1024
+      ? readSlice(fileInfo.path, 0, fileInfo.size)
+      : head + "\n" + readSlice(fileInfo.path, Math.max(0, fileInfo.size - TAIL_READ_BYTES), Math.min(TAIL_READ_BYTES, fileInfo.size));
+    const parentNorm = targetNormPath.slice(0, Math.max(0, targetNormPath.lastIndexOf("/")));
+    const siblingRegex = parentNorm
+      ? new RegExp(`${parentNorm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/([a-z0-9._-]+)(?:/|\\\\|\"|'|$|\\s)`, "gi")
+      : null;
+
+    for (const line of fullScan.split(/\r?\n/)) {
+      if (!line.trim() || !line.includes("tool_calls")) continue;
+      let obj;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (obj.type !== "PLANNER_RESPONSE" || !Array.isArray(obj.tool_calls)) continue;
+      const callStr = JSON.stringify(obj.tool_calls).replace(/\\\\/g, "/").replace(/\\/g, "/").toLowerCase();
+      if (siblingRegex) {
+        siblingRegex.lastIndex = 0;
+        let m;
+        while ((m = siblingRegex.exec(callStr)) !== null) {
+          const siblingPath = `${parentNorm}/${m[1].toLowerCase()}`;
+          repoCounts.set(siblingPath, (repoCounts.get(siblingPath) || 0) + 1);
+        }
+      } else {
+        const c = countPathBoundaryMatches(callStr, targetNormPath);
+        if (c > 0) repoCounts.set(targetNormPath, (repoCounts.get(targetNormPath) || 0) + c);
+      }
+    }
+
+    if (repoCounts.size === 0) return null;
+    const sorted = [...repoCounts.entries()].sort((a, b) => b[1] - a[1]);
+    const [topRepo, topCount] = sorted[0];
+    if (topRepo !== targetNormPath || topCount < 2) return null;
+    matched = true;
+  }
+
+  if (!matched) return null;
+
+  const startOffset = Math.max(0, fileInfo.size - TAIL_READ_BYTES);
+  const tail = readSlice(fileInfo.path, startOffset, fileInfo.size - startOffset);
+  const lines = tail.split(/\r?\n/);
+  if (startOffset > 0) lines.shift();
+
+  const userMessages = [];
+  const assistantMessages = [];
+  let redactedCount = 0;
+
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (obj.type === "USER_INPUT" && obj.source === "USER_EXPLICIT" && obj.content) {
+      const cleaned = cleanMessageText(extractTextFromContent(obj.content));
+      if (!cleaned) continue;
+      const { text, redacted } = redactSnippet(cleaned);
+      redactedCount += redacted;
+      userMessages.push(text);
+    } else if (obj.type === "PLANNER_RESPONSE" && obj.content) {
+      const cleaned = cleanMessageText(extractTextFromContent(obj.content));
+      if (!cleaned) continue;
+      const { text, redacted } = redactSnippet(cleaned);
+      redactedCount += redacted;
+      assistantMessages.push(text);
+    }
+  }
+
+  return {
+    source: "antigravity-session",
+    mtimeMs: fileInfo.mtimeMs,
+    userMessages: userMessages.slice(-MAX_MESSAGES_PER_ROLE),
+    assistantMessages: assistantMessages.slice(-MAX_MESSAGES_PER_ROLE),
+    redactedCount,
+  };
+}
+
+function listAntigravityTranscripts(brainRoot, limit = 40) {
+  if (!existsSync(brainRoot)) return [];
+  const results = [];
+  let convs;
+  try {
+    convs = readdirSync(brainRoot, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  for (const conv of convs) {
+    if (!conv.isDirectory()) continue;
+    const tf = join(brainRoot, conv.name, ".system_generated", "logs", "transcript.jsonl");
+    if (!existsSync(tf)) continue;
+    try {
+      const s = statSync(tf);
+      results.push({ path: tf, mtimeMs: s.mtimeMs, size: s.size });
+    } catch {
+      // Ignore disappeared file.
+    }
+  }
+  return results.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit);
+}
+
 /**
  * Strictly local-only, read-only session draft extractor.
  * Never returns raw JSONL, never persists session paths, always redacts secrets.
@@ -240,6 +379,15 @@ export function extractLatestSessionDraft(repoPath, options = {}) {
   const claudeDir = join(home, ".claude", "projects");
   for (const fileInfo of listFilesByMtime(claudeDir, (name) => name.endsWith(".jsonl"), 30)) {
     const parsed = parseClaudeSession(fileInfo, targetNormPath);
+    if (parsed && (parsed.userMessages.length || parsed.assistantMessages.length)) {
+      candidates.push(parsed);
+      break;
+    }
+  }
+
+  const antiBrainDir = join(home, ".gemini", "antigravity", "brain");
+  for (const fileInfo of listAntigravityTranscripts(antiBrainDir, 40)) {
+    const parsed = parseAntigravitySession(fileInfo, targetNormPath);
     if (parsed && (parsed.userMessages.length || parsed.assistantMessages.length)) {
       candidates.push(parsed);
       break;
