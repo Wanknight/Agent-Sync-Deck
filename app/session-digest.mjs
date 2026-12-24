@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 const TAIL_READ_BYTES = 256 * 1024;
-const HEAD_READ_BYTES = 16 * 1024;
+const HEAD_READ_BYTES = 192 * 1024;
 const MAX_MESSAGE_CHARS = 280;
 const MAX_MESSAGES_PER_ROLE = 3;
 
@@ -105,23 +105,31 @@ function listFilesByMtime(root, filterFn, limit = 30) {
 function parseCodexSession(fileInfo, targetNormPath) {
   const head = readSlice(fileInfo.path, 0, Math.min(HEAD_READ_BYTES, fileInfo.size));
   const headLines = head.split(/\r?\n/).filter(Boolean);
-  let cwd = null;
+  let matched = false;
   for (const line of headLines.slice(0, 10)) {
     try {
       const obj = JSON.parse(line);
-      if (obj.type === "session_meta" && obj.payload?.cwd) {
-        cwd = obj.payload.cwd;
-        break;
+      if (obj.type === "session_meta" && obj.payload) {
+        const candidates = [
+          obj.payload.cwd,
+          ...(Array.isArray(obj.payload.runtime_workspace_roots) ? obj.payload.runtime_workspace_roots : []),
+        ].filter(Boolean);
+        if (candidates.some((p) => normalizePathForCompare(p) === targetNormPath)) {
+          matched = true;
+          break;
+        }
+        // Only reject once we actually parsed session_meta.
+        if (candidates.length > 0) return null;
       }
-      if (obj.cwd) {
-        cwd = obj.cwd;
+      if (obj.cwd && normalizePathForCompare(obj.cwd) === targetNormPath) {
+        matched = true;
         break;
       }
     } catch {
       // Ignore partial line.
     }
   }
-  if (!cwd || normalizePathForCompare(cwd) !== targetNormPath) return null;
+  if (!matched) return null;
 
   const startOffset = Math.max(0, fileInfo.size - TAIL_READ_BYTES);
   const tail = readSlice(fileInfo.path, startOffset, fileInfo.size - startOffset);
