@@ -1,8 +1,10 @@
 # Agent-Deck
 
+[产品路线图](docs/ROADMAP.md) · [第一轮 · 资源与快照](docs/superpowers/plans/iteration-01-inventory.md) · [第二轮 · 双向同步](docs/superpowers/plans/iteration-02-sync.md)
+
 Agent-Deck is a desktop-first GUI concept for assembling and restoring an AI Agent workbench on a new machine.
 
-The current implementation is a runnable local prototype focused on read-only detection, declarative restore planning, Deck profile export/import preview, and continuity handoff generation. It intentionally leaves real install and restore execution for later phases.
+The current local prototype supports detection, restore planning, Deck profile export/import preview and continuity handoff generation. A guarded install executor exists behind the planning UI. Cross-device sync and restore execution are planned.
 
 ## Run the UI
 

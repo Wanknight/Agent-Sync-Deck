@@ -1,5 +1,7 @@
 # Agent-Deck v1 Roadmap Design
 
+> 历史方案，已由[当前产品路线图](../../ROADMAP.md)取代。旧阶段编号、仅手动导入导出的范围和后台同步限制不再用于排期。安装授权与 MCP 生命周期仍作为设计参考。
+
 Date: 2026-07-08
 Status: Approved roadmap baseline
 Target audience: Small group of technical users
